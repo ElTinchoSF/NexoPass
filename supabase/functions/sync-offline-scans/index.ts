@@ -32,7 +32,7 @@ interface SyncOfflineScansResponse {
   }>;
 }
 
-// ===== Local DB row shapes (0001_initial_schema.sql) =====
+// ===== Local DB row shapes (0001_initial_schema.sql + 0002_align_contracts.sql) =====
 interface TicketScanRow {
   id: string;
   status: string;
@@ -40,7 +40,7 @@ interface TicketScanRow {
 }
 
 interface TicketAuditLogInsert {
-  ticket_id: string;
+  ticket_id: string | null; // nullable desde 0002: permite auditar qr_token inexistentes
   event_id: string;
   actor_id: null;
   action: string;
@@ -115,8 +115,18 @@ Deno.serve(async (req) => {
 
         const ticket = data as TicketScanRow | null;
 
-        // 2. No existe: sin ticket no hay log posible (ticket_id NOT NULL, sin gate_scan_logs)
+        // 2. No existe: desde 0002_align_contracts.sql ticket_id es nullable en
+        //    ticket_audit_logs, así que el intento con qr_token inexistente se audita.
         if (!ticket) {
+          await insertAuditLog(supabase, {
+            ticket_id: null,
+            event_id: body.event_id,
+            actor_id: null,
+            action: 'scanned_invalid',
+            previous_value: null,
+            new_value: `qr_token inexistente: ${scan.qr_token}`,
+            device_timestamp: scan.scanned_at,
+          });
           console.warn(`sync-offline-scans: ticket not found for qr_token=${scan.qr_token}`);
           continue;
         }
@@ -179,7 +189,10 @@ Deno.serve(async (req) => {
           firstUsedAt = (freshRow as { used_at: string | null } | null)?.used_at ?? null;
         }
 
-        // has_sync_conflict existe en database.ts pero no en la migración 0001: best-effort
+        // has_sync_conflict está garantizado por 0002_align_contracts.sql: esta
+        // actualización ya no es best-effort por esquema. Un error aquí es una
+        // falla real de la BD; se loguea y no aborta la sync (el conflicto ya
+        // queda reportado en la respuesta y en ticket_audit_logs).
         const { error: conflictFlagError } = await supabase
           .from('tickets')
           .update({ has_sync_conflict: true })
