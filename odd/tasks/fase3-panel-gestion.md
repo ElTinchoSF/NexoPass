@@ -20,15 +20,18 @@ Fuente de verdad: `AGENTS.md` + `plan_de_desarrollo_suite_eventos.md` (Fase 3, S
 
 ## Tasks
 
-- T1 (S1-S10) — Infra compartida: `insertUntyped()` en `src/lib/query-result.ts` para tablas fuera del tipo `Database` — parent — sin commit aún.
-- T2 (S1-S7) — `src/pages/OrganizerDashboardPage.tsx` — writer `gentle-ai-worker` — sin commit aún.
-- T3 (S8) — `src/pages/AdminDashboardPage.tsx` — writer `gentle-ai-worker` — sin commit aún.
-- T4 (S9) — Conectar páginas en `src/App.tsx` — parent — sin commit aún.
-- T5 (S10) — `npx tsc --noEmit` + `npm run build` + barrido de residuos — parent — sin commit aún.
-- T6 — Log, reporte de riesgo y cierre — parent — sin commit aún.
+- T1 (S1-S10) — Infra compartida: `insertRow()`/`updateRow()` en `src/lib/query-result.ts` — parent — commit `d438ce8` (baseline).
+- T2 (S1-S7) — `src/pages/OrganizerDashboardPage.tsx` — writer `gentle-ai-worker` — commit `51a8ce3`.
+- T3 (S8) — `src/pages/AdminDashboardPage.tsx` — writer `gentle-ai-worker` — commit `37203d0`.
+- T4 (S9) — Conectar páginas en `src/App.tsx` — parent — commit `8630cb2`.
+- T5 (S10) — `npx tsc --noEmit` + `npm run build` + barrido de residuos — parent — verificado en L4, sin commit propio.
+- T6 — Log (L4-L6), reporte de riesgo y cierre — parent — commit de este documento.
 
 ## Log
 
 - **L1 — Request original del usuario (verbatim):** "Lee `AGENTS.md` y `plan_desarrollo_suite_eventos.md` (Fase 3 — Panel de gestión, tandas, invitados y estados controlados). No modifiques `src/types/database.ts`, `src/types/api.ts`, `src/lib/supabase.ts` ni `supabase/migrations/0001_initial_schema.sql`. Si necesitás tipar respuestas de Supabase, reutilizá `withRowType<T>()` de `src/lib/query-result.ts`. Tareas a realizar: 1. Crear `src/pages/OrganizerDashboardPage.tsx` y conectarla a `/organizador`: lista de eventos (created_by / event_members / admin), formulario crear-editar eventos, pestañas Tandas/Invitados/Entradas/Equipo/Cierre-CSV. 2. Crear `src/pages/AdminDashboardPage.tsx` y conectarla a `/admin`: lista global de eventos + gestión de `global_role`. 3. Actualizar `src/App.tsx`: reemplazar placeholders inline por las páginas nuevas con `RoleGuard`. Restricciones: mobile-first Tailwind; `npx tsc --noEmit` y `npm run build` con 0 errores y sin archivos residuales en `src/`."
 - **L2 — Decisión de contrato:** `event_members` y `ticket_holder_edits` no existen en el repo (grep 0 resultados; migración `0001` define `event_staff` y `ticket_audit_logs`; `database.ts` solo tipa 5 tablas). Por AGENTS.md ("Prohibido inventar nombres de columnas SQL... que no coincidan con el contrato") se implementa contra `event_staff` y `ticket_audit_logs`.
 - **L3 — Evidencia de sondeo (`src/__probe.ts`, typecheck):** selects e inserts en tablas tipadas compilan; `insert()` sobre tablas sin tipo falla con `TS2353 ... type 'never[]'` → se agrega `insertUntyped()`. La sonda se elimina al cerrar T1.
+- **L4 — Verificación T5 (evidencia):** `npx tsc --noEmit` → exit 0, 0 errores; `npm run build` → exit 0 (85 módulos, dist/ regenerado); barrido sin residuales en `src/` (solo `vite-env.d.ts` legítimo). Los dos writers corrieron en background (`gentle-ai-worker`: `mxrr05e5-1-2gbx` Organizer 1860 líneas, `mxrr05e7-2-pqoq` Admin 277 líneas) con superficies de edición disjuntas.
+- **L5 — Commits (evidencia):** baseline en `main`: `ff32f91` (scaffold+auth+tipos+0001) y `d438ce8` (páginas Fase 2+Edge Functions). Feature branch `feat/fase3-panel-gestion`: `51a8ce3` T2 OrganizerDashboardPage (1860 líneas), `37203d0` T3 AdminDashboardPage (277 líneas), `8630cb2` T4 App.tsx+spec, y este commit F4 con el log. **Frontera de slice registrada:** el slice de T2 (1860 líneas) supera la guía de ~400; se mantiene atómico porque dividirlo rompería la compilación intermedia (los writers entregaron por archivo y App.tsx se conecta al final).
+- **L6 — Límite detectado:** la política de seguridad del harness bloqueó `.env.example` en `git add` (queda como único untracked); el usuario creó ese archivo manualmente con solo placeholders.
