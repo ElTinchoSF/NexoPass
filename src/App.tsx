@@ -5,15 +5,7 @@ import EventDetailPage from './pages/EventDetailPage';
 import MyTicketsPage from './pages/MyTicketsPage';
 import AdminDashboardPage from './pages/AdminDashboardPage';
 import OrganizerDashboardPage from './pages/OrganizerDashboardPage';
-
-function PuertaScanner() {
-  return (
-    <div className="max-w-4xl mx-auto px-4 py-8">
-      <h1 className="text-2xl font-bold text-gray-800">Escáner de Puerta</h1>
-      <p className="text-gray-600 mt-2">Placeholder: escaneo QR de acceso (Feature 4.1).</p>
-    </div>
-  );
-}
+import GateScannerPage from './pages/GateScannerPage';
 
 export default function App() {
   return (
@@ -38,7 +30,7 @@ export default function App() {
             </RoleGuard>
           }
         />
-        <Route path="/puerta/:eventId" element={<PuertaScanner />} />
+        <Route path="/puerta/:eventId" element={<GateScannerPage />} />
       </Routes>
     </BrowserRouter>
   );
