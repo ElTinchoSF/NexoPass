@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>Redirigiendo...</title>
+    <script>
+      // Fallback SPA para GitHub Pages: preserva la ruta y query params en sessionStorage
+      sessionStorage.setItem('gh_spa_redirect', location.pathname + location.search + location.hash);
+      var pathSegmentsToKeep = 1; // Cambiar a 0 si usás dominio personalizado en raíz
+      var l = window.location;
+      l.replace(
+        l.protocol + '//' + l.hostname + (l.port ? ':' + l.port : '') +
+        l.pathname.split('/').slice(0, 1 + pathSegmentsToKeep).join('/') + '/'
+      );
+    </script>
+  </head>
+  <body></body>
+</html>

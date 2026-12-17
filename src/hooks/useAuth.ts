@@ -1,0 +1,107 @@
+import { useState, useEffect, useCallback } from 'react';
+import { User } from '@supabase/supabase-js';
+import { supabase } from '../lib/supabase';
+import type { Database } from '../types/database';
+
+export type Profile = Database['public']['Tables']['profiles']['Row'];
+
+interface AuthState {
+  user: User | null;
+  profile: Profile | null;
+  globalRole: Database['public']['Tables']['profiles']['Row']['global_role'] | null;
+  loading: boolean;
+}
+
+export function useAuth() {
+  const [state, setState] = useState<AuthState>({
+    user: null,
+    profile: null,
+    globalRole: null,
+    loading: true,
+  });
+
+  const loadProfile = useCallback(async (userId: string | undefined) => {
+    if (!userId) {
+      setState((prev) => ({ ...prev, profile: null, globalRole: null, loading: false }));
+      return;
+    }
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .single<Profile>();
+    if (error || !data) {
+      setState((prev) => ({ ...prev, profile: null, globalRole: null, loading: false }));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      profile: data as Profile,
+      globalRole: data.global_role,
+      loading: false,
+    }));
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+
+    const initAuth = async () => {
+      const { data } = await supabase.auth.getSession();
+      if (mounted) {
+        setState((prev) => ({ ...prev, user: data.session?.user ?? null, loading: false }));
+        if (data.session?.user) {
+          await loadProfile(data.session.user.id);
+        }
+      }
+    };
+
+    initAuth();
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!mounted) return;
+      const user = session?.user ?? null;
+      setState((prev) => ({ ...prev, user, loading: false }));
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'SIGNED_OUT') {
+        if (user) {
+          await loadProfile(user.id);
+        } else {
+          setState((prev) => ({ ...prev, profile: null, globalRole: null, loading: false }));
+        }
+      }
+    });
+
+    return () => {
+      mounted = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, [loadProfile]);
+
+  const signInWithGoogle = useCallback(async () => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: `${window.location.origin}/mis-entradas`,
+      },
+    });
+    if (error) {
+      throw error;
+    }
+  }, []);
+
+  const signOut = useCallback(async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      throw error;
+    }
+    setState({ user: null, profile: null, globalRole: null, loading: false });
+  }, []);
+
+  return {
+    user: state.user,
+    profile: state.profile,
+    globalRole: state.globalRole,
+    loading: state.loading,
+    signInWithGoogle,
+    signOut,
+  };
+}

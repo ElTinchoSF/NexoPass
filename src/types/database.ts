@@ -1,0 +1,129 @@
+export type UserGlobalRole = 'admin' | 'organizer' | 'attendee';
+export type EventMemberRole = 'organizer' | 'co_organizer' | 'collaborator' | 'bar_staff';
+export type EventStatus = 'draft' | 'published' | 'paused' | 'finished' | 'cancelled';
+export type MpPaymentMode = 'centralized' | 'organizer_oauth';
+export type OrderStatus = 'pending' | 'paid' | 'expired' | 'cancelled' | 'refunded';
+export type TicketCategory = 'paid' | 'guest' | 'special_guest';
+export type TicketStatus = 'pending' | 'valid' | 'used' | 'cancelled' | 'refunded';
+export type ScanResultType =
+  | 'valid'
+  | 'already_used'
+  | 'invalid'
+  | 'expired_time_window'
+  | 'cancelled_or_refunded'
+  | 'conflict';
+export type DiscountType = 'percentage' | 'fixed_amount';
+
+export interface SpecialGuestPerks {
+  free_drinks?: number;
+  drinks_redeemed?: number;
+  cache_amount?: number;
+  notes?: string;
+}
+
+export interface Profile {
+  id: string;
+  email: string;
+  full_name: string | null;
+  dni: string | null;
+  global_role: UserGlobalRole;
+  mp_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EventRecord {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  venue_name: string;
+  venue_address: string | null;
+  starts_at: string;
+  ends_at: string;
+  total_capacity: number;
+  status: EventStatus;
+  mp_mode: MpPaymentMode;
+  service_fee_percent: number;
+  fee_paid_by_attendee: boolean;
+  has_buffet_module: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TicketTier {
+  id: string;
+  event_id: string;
+  name: string;
+  description: string | null;
+  price: number;
+  quota: number;
+  sold_count: number;
+  reserved_count: number;
+  sale_starts_at: string | null;
+  sale_ends_at: string | null;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrderRecord {
+  id: string;
+  event_id: string;
+  buyer_user_id: string | null;
+  buyer_full_name: string;
+  buyer_email: string;
+  buyer_dni: string;
+  subtotal_amount: number;
+  discount_amount: number;
+  service_fee_amount: number;
+  mp_fee_amount: number;
+  total_amount: number;
+  status: OrderStatus;
+  show_status_to_attendee: boolean;
+  status_reason: string | null;
+  mp_preference_id: string | null;
+  mp_payment_id: string | null;
+  mp_status_detail: string | null;
+  reserved_until: string | null;
+  promoter_id: string | null;
+  promo_code_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TicketRecord {
+  id: string;
+  order_id: string | null;
+  event_id: string;
+  tier_id: string | null;
+  holder_full_name: string;
+  category: TicketCategory;
+  status: TicketStatus;
+  show_status_to_attendee: boolean;
+  qr_token: string;
+  qr_signature: string;
+  perks: SpecialGuestPerks;
+  valid_until: string | null;
+  promoter_id: string | null;
+  used_at: string | null;
+  used_by: string | null;
+  has_sync_conflict: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Database {
+  public: {
+    Tables: {
+      profiles: { Row: Profile; Insert: Partial<Profile> & { id: string; email: string }; Update: Partial<Profile> };
+      events: { Row: EventRecord; Insert: Partial<EventRecord>; Update: Partial<EventRecord> };
+      ticket_tiers: { Row: TicketTier; Insert: Partial<TicketTier>; Update: Partial<TicketTier> };
+      orders: { Row: OrderRecord; Insert: Partial<OrderRecord>; Update: Partial<OrderRecord> };
+      tickets: { Row: TicketRecord; Insert: Partial<TicketRecord>; Update: Partial<TicketRecord> };
+    };
+  };
+}
