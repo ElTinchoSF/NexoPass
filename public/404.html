@@ -5,7 +5,11 @@
     <title>Redirigiendo...</title>
     <script>
       // Fallback SPA para GitHub Pages: preserva la ruta y query params en sessionStorage
+      // antes de montar React, así el navegador no pierde la ruta al recargar subrutas.
       sessionStorage.setItem('gh_spa_redirect', location.pathname + location.search + location.hash);
+      // Flag one-shot: le indica a index.html que esta ruta debe restaurarse una sola vez
+      // (evita que una visita directa a la raíz restaure rutas viejas).
+      sessionStorage.setItem('gh_spa_redirect_pending', '1');
       var pathSegmentsToKeep = 1; // Cambiar a 0 si usás dominio personalizado en raíz
       var l = window.location;
       l.replace(

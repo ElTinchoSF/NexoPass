@@ -5,9 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Entradas — Salsa y Bachata</title>
     <script>
-      // Fallback SPA para GitHub Pages: preserva la ruta y query params en sessionStorage
-      // antes de montar React, así el navegador no pierde la ruta al recargar subrutas.
-      sessionStorage.setItem('gh_spa_redirect', location.pathname + location.search + location.hash);
+      // Fallback SPA para GitHub Pages: si venimos de public/404.html (flag one-shot
+      // gh_spa_redirect_pending), restauramos la ruta original ANTES de montar React.
+      // Se limpia el flag y el valor para que una visita posterior a la raíz no
+      // restaure rutas viejas.
+      (function () {
+        if (sessionStorage.getItem('gh_spa_redirect_pending') === '1') {
+          sessionStorage.removeItem('gh_spa_redirect_pending');
+          var target = sessionStorage.getItem('gh_spa_redirect');
+          sessionStorage.removeItem('gh_spa_redirect');
+          if (target && target !== '/') {
+            history.replaceState(null, '', target);
+          }
+        }
+      })();
     </script>
   </head>
   <body>
