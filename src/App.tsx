@@ -1,76 +1,32 @@
-import { BrowserRouter } from 'react-router-dom';
-import { Routes, Route } from 'react-router-dom';
-import { useAuth } from './hooks/useAuth';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { RoleGuard } from './components/RoleGuard';
-
-function Home() {
-  return (
-    <div>
-      <h1>Listado de Eventos</h1>
-      <p>Placeholder: landing de eventos.</p>
-    </div>
-  );
-}
-
-function EventDetail() {
-  return (
-    <div>
-      <h1>Detalle de Evento</h1>
-      <p>Placeholder: detalle y compra de entradas.</p>
-    </div>
-  );
-}
-
-function MisEntradas() {
-  const { user } = useAuth();
-  return (
-    <div>
-      <h1>Mis Entradas</h1>
-      <p>Recuperación por Email + DNI; entradas de usuario logueado.</p>
-      {!user && <p>Sin sesión activa.</p>}
-    </div>
-  );
-}
-
-function Admin() {
-  return (
-    <div>
-      <h1>Panel Admin</h1>
-      <p>Placeholder: consola super-admin.</p>
-    </div>
-  );
-}
-
-function Organizador() {
-  return (
-    <div>
-      <h1>Panel Organizador</h1>
-      <p>Placeholder: gestión de eventos y equipo.</p>
-    </div>
-  );
-}
+import HomePage from './pages/HomePage';
+import EventDetailPage from './pages/EventDetailPage';
+import MyTicketsPage from './pages/MyTicketsPage';
+import AdminDashboardPage from './pages/AdminDashboardPage';
+import OrganizerDashboardPage from './pages/OrganizerDashboardPage';
 
 function PuertaScanner() {
   return (
-    <div>
-      <h1>Escáner de Puerta</h1>
-      <p>Placeholder: escaneo QR de acceso por eventId.</p>
+    <div className="max-w-4xl mx-auto px-4 py-8">
+      <h1 className="text-2xl font-bold text-gray-800">Escáner de Puerta</h1>
+      <p className="text-gray-600 mt-2">Placeholder: escaneo QR de acceso (Feature 4.1).</p>
     </div>
   );
 }
 
-function AppRoutes() {
+export default function App() {
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>
       <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/evento/:slug" element={<EventDetail />} />
-        <Route path="/mis-entradas" element={<MisEntradas />} />
+        <Route path="/" element={<HomePage />} />
+        <Route path="/evento/:slug" element={<EventDetailPage />} />
+        <Route path="/mis-entradas" element={<MyTicketsPage />} />
         <Route
           path="/admin"
           element={
             <RoleGuard allowedRoles={['admin']}>
-              <Admin />
+              <AdminDashboardPage />
             </RoleGuard>
           }
         />
@@ -78,7 +34,7 @@ function AppRoutes() {
           path="/organizador"
           element={
             <RoleGuard allowedRoles={['admin', 'organizer']}>
-              <Organizador />
+              <OrganizerDashboardPage />
             </RoleGuard>
           }
         />
@@ -86,8 +42,4 @@ function AppRoutes() {
       </Routes>
     </BrowserRouter>
   );
-}
-
-export default function App() {
-  return <AppRoutes />;
 }
