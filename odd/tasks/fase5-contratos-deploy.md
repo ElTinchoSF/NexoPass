@@ -1,0 +1,94 @@
+# Feature: Fase 5 — Alineación de contratos de BD y preparación para Deploy (GitHub Pages + Supabase)
+
+Alinea `0002` con lo que el frontend realmente usa, endurece la EF de sync, hace funcionar el
+fallback SPA en GitHub Pages y prepara CI + checklist de deploy. Fuente: `AGENTS.md` y el estado
+actual del repo (leído al inicio de la fase).
+
+## Specs
+
+- **S1 — Migración `supabase/migrations/0002_align_contracts.sql`** (sin tocar `0001`):
+  (a) alinear enum `ticket_status` para que soporte exactamente `'pending'`, `'valid'`,
+  `'used'`, `'cancelled'`, `'refunded'` con `ALTER TYPE ... ADD VALUE IF NOT EXISTS`;
+  (b) `has_sync_conflict BOOLEAN NOT NULL DEFAULT FALSE` en `public.tickets` si no existe;
+  (c) criterio único de nombres de tablas reflejado en el header del archivo — decisión ya
+  tomada "Mantener 0001" (`event_staff` / `ticket_audit_logs`, sin vistas de compatibilidad,
+  SQL limpio); (d) `ticket_id` nullable en la tabla de auditoría de escaneos
+  (`ticket_audit_logs`) para auditar `qr_token` inexistentes.
+- **S2 — Revisar `sync-offline-scans`:** confirmar que el reclamo condicional
+  `status = 'valid' AND used_at IS NULL` y el `has_sync_conflict = true` ante conflictos
+  funcionen sin depender del fallback "best-effort" una vez aplicado `0002`.
+- **S3 — Workflow `.github/workflows/deploy.yml`:** `npm ci`, `npm run build` con
+  `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` desde GitHub Secrets, publicar `dist/` en
+  GitHub Pages; verificar `vite.config.ts` con `base: './'` y que `public/404.html` funcione
+  para las rutas SPA.
+- **S4 — `DEPLOY_CHECKLIST.md`:** orden de migraciones (`0001` → `0002`), secrets de Edge
+  Functions (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `MP_ACCESS_TOKEN`, `MP_WEBHOOK_URL`,
+  `QR_SIGNING_SECRET`, `SITE_URL`), secrets de GitHub Actions (`VITE_SUPABASE_URL`,
+  `VITE_SUPABASE_ANON_KEY`), comandos `supabase functions deploy` de las 4 funciones
+  (`create-preference`, `mp-webhook`, `recover-tickets`, `sync-offline-scans`) y checklist de
+  prueba sandbox (compra, webhook, recuperación Email+DNI, edición de nombre, escaneo offline
+  en modo avión + sincronización).
+- **Restricción:** "No modificar archivos `.env*` por política del harness." Verificación final:
+  "`npx tsc --noEmit` y `npm run build` para confirmar 0 errores y `dist/` limpio."
+
+## Defectos verificados en fase de exploración (parte del alcance de S3)
+
+- **D1 — Fallback SPA roto:** `index.html` solo ESCRIBE `gh_spa_redirect` (pisando el valor
+  guardado por `404.html` con `'/'`) y nada lo restaura antes de montar React. Se corrige con
+  flag one-shot `gh_spa_redirect_pending` en `404.html` + `history.replaceState` en `index.html`.
+- **D2 — Basename inoperante en sitio de proyecto:** con `base: './'`,
+  `import.meta.env.BASE_URL === './'` y `stripBasename('/repo/evento/foo', './') === null`
+  (probado con `@remix-run/router`), BrowserRouter no matchea ninguna ruta bajo un subpath de
+  GitHub Pages (incluso la landing `/`). Se resuelve derivando el basename en runtime desde la
+  URL del bundle (`./assets/…` → `/repo`), manteniendo `base: './'` en `vite.config.ts`.
+
+## Tasks
+
+- T1 (S1) — `supabase/migrations/0002_align_contracts.sql` — parent — commit `f75e140`.
+- T2 (S2) — Revisar/ajustar `supabase/functions/sync-offline-scans/index.ts` — parent — commit `1aae966`.
+- T3 (S3a) — Fix D1: `index.html` + `public/404.html` — parent — commit `d750338`.
+- T4 (S3b) — Fix D2: basename en `src/App.tsx` — parent — commit `d750338`.
+- T5 (S3) — `.github/workflows/deploy.yml` — parent — commit `a82f701`.
+- T6 (S4) — `DEPLOY_CHECKLIST.md` — parent — commit `a82f701`.
+- T7 — `npx tsc --noEmit` + `npm run build` + `dist/` limpio — parent — verificado en L4.
+- T8 — Commits en rama nueva, Log y cierre con `Risk:` — parent — commit de este documento.
+
+## Log
+
+- **L1 — Request original (verbatim):** "Lee `AGENTS.md` y el estado actual del repositorio
+  (`supabase/migrations/0001_initial_schema.sql`, `src/types/database.ts`,
+  `src/pages/OrganizerDashboardPage.tsx`, `src/pages/GateScannerPage.tsx` y
+  `supabase/functions/sync-offline-scans/index.ts`). Vamos a ejecutar la **Fase 5 — Alineación
+  de contratos de BD y preparación para Deploy en GitHub Pages + Supabase**. Tareas: 1. Crear
+  `supabase/migrations/0002_align_contracts.sql` (sin borrar ni pisar `0001`): enum
+  `ticket_status` exacto con `ADD VALUE IF NOT EXISTS`; `has_sync_conflict`; criterio único de
+  nombres de tablas; `ticket_id` nullable para auditar `qr_token` inexistentes. 2. Revisar
+  `sync-offline-scans`: reclamo condicional + `has_sync_conflict` sin fallback best-effort tras
+  `0002`. 3. Workflow `.github/workflows/deploy.yml` (`npm ci`, `npm run build` con secrets,
+  publicar `dist/`); verificar `base: './'` y `404.html`. 4. `DEPLOY_CHECKLIST.md` (orden de
+  migraciones, secrets Edge Functions y GitHub Actions, comandos `supabase functions deploy` de
+  las 4 funciones, checklist sandbox). Restricciones: no modificar `.env*`; `npx tsc --noEmit`
+  y `npm run build` con 0 errores y `dist/` limpio."
+- **L2 — Criterio único de nombres (decisión previa confirmada):** `event_staff` y
+  `ticket_audit_logs` (nombres de `0001`; decisión "Mantener 0001" del usuario, Fase 4 L2).
+  `0002` queda SQL limpio: sin vistas ni tablas de compatibilidad con
+  `event_members`/`ticket_holder_edits`; el código ya está unificado.
+- **L3 — Evidencia de exploración:** enum `0001` = `('active','used','cancelled','refunded')`
+  (default `'active'`); `tickets` sin `has_sync_conflict`; `ticket_audit_logs.ticket_id NOT
+  NULL`; `stripBasename(path, './') === null` con `@remix-run/router` instalado; `index.html`
+  sobrescribe `gh_spa_redirect`; `vite.config.ts` = `base: './'` ✓; `public/404.html` con
+  `pathSegmentsToKeep = 1` (sitio de proyecto).
+- **L4 — Verificación T7 (evidencia):** `npx tsc --noEmit` → exit 0; `npm run build` → exit 0
+  (830 kB chunk — aviso conocido por `html5-qrcode`); `dist/` regenerado limpio
+  (`index.html`, `404.html`, `assets/`) y con los fixes dentro (`grep gh_spa_redirect_pending`
+  → 3 en `dist/index.html`, 1 en `dist/404.html`); `base: './'` intacto; ningún `.env*`
+  modificado (restricción cumplida).
+- **L5 — Commits (evidencia):** rama `feat/fase5-contratos-deploy` desde `cbe3d48`:
+  `f75e140` T1 migración 0002, `1aae966` T2 EF, `d750338` T3+T4 fixes SPA (index/404/App),
+  `a82f701` T5+T6 workflow + checklist, y este commit con el documento.
+- **L6 — Drift extra detectado, FUERA del alcance pedido (reportado al usuario):** la tabla
+  `events` de `0001` usa `organizer_id`/`is_published` y no tiene `total_capacity`,
+  `created_by`, `status` ni `updated_at`, mientras que `database.ts` y el Organizador usan
+  esos campos. No se tocó porque la tarea 1 enumera 4 bullets específicos y no incluye
+  `events`; se reporta para decisión (posible `0003` o confirmar que la BD real ya coincide
+  con `database.ts`).
