@@ -92,3 +92,11 @@ actual del repo (leído al inicio de la fase).
   esos campos. No se tocó porque la tarea 1 enumera 4 bullets específicos y no incluye
   `events`; se reporta para decisión (posible `0003` o confirmar que la BD real ya coincide
   con `database.ts`).
+- **L7 — Revisión nativa (evidencia):** assess → tier **high** (`shell_source` en
+  `.github/workflows/deploy.yml`), `reviewDue: true`. Linaje `review-06718216bfc65013`:
+  START con lentes risk/resilience/reliability, grupo de 3 reviewers materializados
+  (forecast `model_runs: 3`, ejecutados), refuter del provider (forecast `model_runs: 1`,
+  ejecutado) → **estado `approved`**, 11 advisory findings no bloqueantes (los 2 con
+  severidad BLOCKER fueron *refutados*: R3-001 y R3-002). Acknowledgement ejecutado:
+  `authority: burned`, `mutation_outcome: committed`, `delivery: ordinary-repository-policy`
+  (push/PR sigue siendo decisión del usuario).
