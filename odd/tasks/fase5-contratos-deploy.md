@@ -28,7 +28,23 @@ actual del repo (leído al inicio de la fase).
   (`create-preference`, `mp-webhook`, `recover-tickets`, `sync-offline-scans`) y checklist de
   prueba sandbox (compra, webhook, recuperación Email+DNI, edición de nombre, escaneo offline
   en modo avión + sincronización).
-- **Restricción:** "No modificar archivos `.env*` por política del harness." Verificación final:
+- **S6 — Blindar `sync-offline-scans`:** "Envolver la escritura del log de auditoría
+  (`insertAuditLog`) para `qr_token` inexistentes (`ticket_id: null`) en un `try/catch` para
+  que un fallo de log nunca aborte el bucle ni devuelva HTTP 500 en plena puerta." y
+  "Truncar/sanitizar el `raw_qr_token` guardado en `new_value` (máx. 120 caracteres) antes de
+  persistirlo."
+- **S7 — Endurecer `deploy.yml`:** "Agregar un step previo al build que valide que los secrets
+  `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` no estén vacíos (si falta alguno, fallar con
+  mensaje claro)."
+- **S5 — Migración `supabase/migrations/0003_align_events_and_enum.sql`** (sin borrar `0001`
+  ni `0002`): alinear `public.events` con `database.ts`/`OrganizerDashboardPage` (agregar si no
+  existen: `total_capacity`, `status`, `created_by`, `updated_at`; verificar `slug` y
+  `venue_name`), y dejar explícito `ALTER TABLE ... ALTER COLUMN status SET DEFAULT 'pending'`
+  en archivo separado del `ADD VALUE` del enum para que las migraciones corran limpias de punta
+  a punta en Supabase.
+- **Restricción nueva:** "No modifiques archivos `.env*`. Verificar con `npx tsc --noEmit` y
+  `npm run build`."
+- **Restricción (fase):** "No modificar archivos `.env*` por política del harness." Verificación final:
   "`npx tsc --noEmit` y `npm run build` para confirmar 0 errores y `dist/` limpio."
 
 ## Defectos verificados en fase de exploración (parte del alcance de S3)
@@ -52,6 +68,10 @@ actual del repo (leído al inicio de la fase).
 - T6 (S4) — `DEPLOY_CHECKLIST.md` — parent — commit `a82f701`.
 - T7 — `npx tsc --noEmit` + `npm run build` + `dist/` limpio — parent — verificado en L4.
 - T8 — Commits en rama nueva, Log y cierre con `Risk:` — parent — commit de este documento.
+- T9 (S5) — `supabase/migrations/0003_align_events_and_enum.sql` — parent — commit `ca30142`.
+- T10 (S6) — Blindar `insertAuditLog` + truncar `qr_token` en la EF — parent — commit `1137150`.
+- T11 (S7) — Validación de secrets en `deploy.yml` — parent — commit `04f8f38`.
+- T12 — `npx tsc --noEmit` + `npm run build`, commits y cierre — parent — verificado en L9.
 
 ## Log
 
@@ -100,3 +120,22 @@ actual del repo (leído al inicio de la fase).
   severidad BLOCKER fueron *refutados*: R3-001 y R3-002). Acknowledgement ejecutado:
   `authority: burned`, `mutation_outcome: committed`, `delivery: ordinary-repository-policy`
   (push/PR sigue siendo decisión del usuario).
+- **L8 — Request de los 3 puntos críticos pre-deploy (verbatim):** "Vamos a resolver únicamente
+  los 3 puntos críticos antes del primer deploy real en Supabase y GitHub Pages: 1. Crear
+  `supabase/migrations/0003_align_events_and_enum.sql` (sin borrar `0001` ni `0002`): alinear
+  `public.events` con `src/types/database.ts` y `OrganizerDashboardPage.tsx` (agregar si no
+  existen: `total_capacity`, `status`, `created_by`, `updated_at`, y asegurar que `slug` y
+  `venue_name` coincidan); evitar errores de transacción en PostgreSQL con el enum
+  `ticket_status` … dejar explícito el `ALTER TABLE ... ALTER COLUMN status SET DEFAULT
+  'pending'` (o `'valid'` en una migración separada) para que todas las migraciones corran
+  limpias de punta a punta en Supabase. 2. Blindar `sync-offline-scans`: envolver
+  `insertAuditLog` … en un `try/catch` …; truncar/sanitizar el `raw_qr_token` guardado en
+  `new_value` (máx. 120 caracteres). 3. Endurecer `deploy.yml`: step previo al build que
+  valide que `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` no estén vacíos (si falta alguno,
+  fallar con mensaje claro). Al finalizar, verificá con `npx tsc --noEmit` y `npm run build`.
+  No modifiques archivos `.env*`."
+- **L9 — Verificación T12 (evidencia):** `npx tsc --noEmit` → exit 0; `npm run build` →
+  exit 0; ningún `.env*` modificado. Commits de los 3 puntos: `ca30142` (migración 0003),
+  `1137150` (blindaje EF), `04f8f38` (validación de secrets). Los fixes corresponden a los
+  advisories R4-audit-insert-no-guard (try/catch), R1-1 (truncado a 120) y
+  R4-deploy-no-env-validation (fail-fast de secrets) más el drift de `events` (L6).
