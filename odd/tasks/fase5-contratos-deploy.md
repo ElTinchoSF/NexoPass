@@ -139,3 +139,12 @@ actual del repo (leído al inicio de la fase).
   `1137150` (blindaje EF), `04f8f38` (validación de secrets). Los fixes corresponden a los
   advisories R4-audit-insert-no-guard (try/catch), R1-1 (truncado a 120) y
   R4-deploy-no-env-validation (fail-fast de secrets) más el drift de `events` (L6).
+- **L10 — Revisión nativa de los 3 puntos críticos (evidencia):** assess → tier **high**
+  (`shell_source` en `deploy.yml`), `reviewDue: true`. Linaje `review-cfe4d6c68f6232a5`:
+  START con risk/resilience/reliability, 3 reviewers materializados (forecast `model_runs: 3`,
+  ejecutados) + refuter (forecast `model_runs: 1`, ejecutado) → **`approved`**, 6 advisory
+  findings no bloqueantes (el BLOCKER R3-001 «PG rechaza SET DEFAULT en la misma transacción»
+  fue *refutado*: en PG ≥ 12 los DDL de catálogo permiten el uso). Acknowledgement:
+  `authority: burned`, `delivery: ordinary-repository-policy`. Hallazgos informativos quedan
+  como trabajo posterior: guarda DO para el SET DEFAULT, `String(qr_token ?? '')` antes del
+  slice y trazado completo del token en `console.warn` (pre-existente).
