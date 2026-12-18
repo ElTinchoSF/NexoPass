@@ -34,6 +34,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Validate Supabase secrets
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            echo "::error::Faltan secrets de Supabase: configura VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en Settings -> Secrets and variables -> Actions (ver DEPLOY_CHECKLIST.md, seccion 4)."
+            exit 1
+          fi
+          echo "Secrets de Supabase presentes."
+
       - name: Build
         run: npm run build
         env:
