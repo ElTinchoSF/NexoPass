@@ -51,11 +51,21 @@ interface TicketAuditLogInsert {
 
 type SupabaseAdmin = ReturnType<typeof createClient>;
 
-// Log de auditoría: fallos no deben abortar la sincronización del escaneo
+// Límite de longitud para tokens crudos de qr_token persistidos en auditoría
+// (blindaje pedido en Fase 5 S6: máximo 120 caracteres en new_value)
+const SAFE_QR_TOKEN_MAX = 120;
+
+// Log de auditoría: cualquier fallo (constraint, red, esquema) se loguea y NUNCA
+// se propaga — un fallo de auditoría no puede abortar el bucle de sync ni
+// devolver HTTP 500 en plena puerta (blindaje pedido en Fase 5 S6).
 async function insertAuditLog(supabase: SupabaseAdmin, row: TicketAuditLogInsert): Promise<void> {
-  const { error } = await supabase.from('ticket_audit_logs').insert(row);
-  if (error) {
-    console.error('sync-offline-scans audit log insert error:', error);
+  try {
+    const { error } = await supabase.from('ticket_audit_logs').insert(row);
+    if (error) {
+      console.error('sync-offline-scans audit log insert error:', error);
+    }
+  } catch (auditError) {
+    console.error('sync-offline-scans audit log exception:', auditError);
   }
 }
 
@@ -124,7 +134,7 @@ Deno.serve(async (req) => {
             actor_id: null,
             action: 'scanned_invalid',
             previous_value: null,
-            new_value: `qr_token inexistente: ${scan.qr_token}`,
+            new_value: `qr_token inexistente: ${scan.qr_token.slice(0, SAFE_QR_TOKEN_MAX)}`,
             device_timestamp: scan.scanned_at,
           });
           console.warn(`sync-offline-scans: ticket not found for qr_token=${scan.qr_token}`);
