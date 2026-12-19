@@ -85,7 +85,7 @@ begin
     from public.tickets
     where order_id = p_order_id
       and tier_id is not null
-      and status in ('pending', 'active')
+      and status = 'pending'
     group by tier_id
   )
   update public.ticket_tiers tt
@@ -99,7 +99,7 @@ begin
   set status = 'valid',
       qr_signature = coalesce(nullif(qr_signature, ''), qr_token)
   where order_id = p_order_id
-    and status in ('pending', 'active');
+    and status = 'pending';
   get diagnostics v_activated = row_count;
 
   -- Orden → pagada (+ payment_id de MP si llegó; UNIQUE en mp_payment_id)
