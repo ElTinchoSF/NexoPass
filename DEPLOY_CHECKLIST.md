@@ -30,7 +30,7 @@ supabase secrets set \
   MP_ACCESS_TOKEN=<token_de_mercado_pago> \
   MP_WEBHOOK_URL=https://<proyecto>.supabase.co/functions/v1/mp-webhook \
   QR_SIGNING_SECRET=<secreto_hmac_sha256> \
-  SITE_URL=https://<usuario>.github.io/<repo>
+  SITE_URL=https://ElTinchoSF.github.io/NexoPass
 ```
 
 Valores de referencia en `supabase/functions/.env.example` (no commitear `.env` real).
@@ -48,6 +48,9 @@ supabase functions deploy mp-webhook --no-verify-jwt   # Mercado Pago la llama s
 `Authorization`); las otras tres se llaman desde el cliente con la anon key.
 
 ## 4. GitHub Actions → GitHub Pages
+
+Repositorio: `https://github.com/ElTinchoSF/NexoPass` (público) · sitio:
+`https://ElTinchoSF.github.io/NexoPass/`
 
 1. Repo → Settings → Pages → **Source: GitHub Actions**.
 2. Secrets del repo (Settings → Secrets and variables → Actions):
@@ -144,7 +147,7 @@ supabase secrets set \
   MP_ACCESS_TOKEN="TU_MP_ACCESS_TOKEN" \
   MP_WEBHOOK_URL="https://TU_PROYECTO.supabase.co/functions/v1/mp-webhook" \
   QR_SIGNING_SECRET="TU_SECRETO_HMAC_SHA256" \
-  SITE_URL="https://TU_USUARIO.github.io/TU_REPO"
+  SITE_URL="https://ElTinchoSF.github.io/NexoPass/"
 ```
 
 GitHub Actions (Settings → Secrets and variables → Actions → New repository
