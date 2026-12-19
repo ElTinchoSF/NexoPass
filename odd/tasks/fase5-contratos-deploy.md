@@ -260,3 +260,13 @@ actual del repo (leído al inicio de la fase).
   `confirmed:false` + `reason` en ambos casos (order_not_found / order_not_pending): se
   documentó el contrato en el header de `0004` y el webhook ahora lo consume con
   `console.warn` + `{success:false, reason}` (conservando 200 para no buclear a MP).
+- **L19 — Revisión de los ajustes advisories (evidencia):** assess → tier **high** (`hot_path`
+  en `mp-webhook`), `reviewDue: true` → linaje `review-1afb76f570f7460f` (budget 19). Grupo de
+  3 reviewers materializado (forecast `model_runs: 3`, ejecutados: risk $0.0211, resilience
+  $0.0021, reliability $0.0064) → **`approved` sin corrección** → `authority: burned`,
+  `delivery: ordinary-repository-policy`. 4 advisory findings informativos nuevos:
+  R1-false-lost-payment-alert (la rama `confirmed:false` avisa también para órdenes no pending —
+  la rama `paid` de la RPC retorna `confirmed:true`, así que las re-entregas rutinarias no
+  disparan el warn), R1-log-payload-spread (listar campos explícitos en vez de spread),
+  R1-reason-oracle (devolver `reason` en el HTTP es un oráculo de estado de la orden; MP no lo
+  necesita) y R3-001 (falta prueba de comportamiento de la rama con RPC simulada).
