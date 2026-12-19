@@ -60,11 +60,13 @@ async function fn(name, body, { token = ANON } = {}) {
 }
 
 /** Cliente REST de PostgREST (service role por defecto; pasa ANON para tests RLS). */
-async function rest(path, { method = 'GET', token = SERVICE || ANON, body, headers = {} } = {}) {
+async function rest(path, { method = 'GET', token = SERVICE || ANON, apikey, body, headers = {} } = {}) {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
     method,
     headers: {
-      apikey: token,
+      // apikey siempre es la clave del proyecto (anon/service); el JWT de un
+      // usuario va únicamente en Authorization (S13 usa un token de sesión).
+      apikey: apikey ?? (SERVICE || ANON),
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       ...headers,
@@ -106,7 +108,7 @@ async function adminCreateUser(email, password) {
   const res = await fetch(`${SUPABASE_URL}/auth/v1/admin/users`, {
     method: 'POST',
     headers: { apikey: SERVICE, Authorization: `Bearer ${SERVICE}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, email_confirm: true }),
   });
   if (!res.ok) throw new Error(`admin/users ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return (await res.json()).id;
@@ -483,12 +485,18 @@ async function main() {
     if (!token) {
       fail('S13', 'RLS: bar_staff no muta eventos ni lee profiles de terceros', 'no se pudo obtener token con password grant para el usuario bar_staff');
     } else {
-      const rEvent = await rest(`events?id=eq.${fixture.eventId}`, { token, method: 'PATCH', body: { title: `${PREFIX} HACK_BAR` }, headers: { Prefer: 'return=representation' } });
-      const rProfiles = await rest('profiles?select=id,email&limit=5', { token });
+      const rEvent = await rest(`events?id=eq.${fixture.eventId}`, { token, apikey: ANON, method: 'PATCH', body: { title: `${PREFIX} HACK_BAR` }, headers: { Prefer: 'return=representation' } });
+      const rProfiles = await rest('profiles?select=id,email&limit=5', { token, apikey: ANON });
       const after = await rest(`events?id=eq.${fixture.eventId}&select=title`);
       const problems = [];
       if (!(Array.isArray(rEvent.json) && rEvent.json.length === 0)) problems.push(`bar_staff mutó el evento: ${JSON.stringify(rEvent.json)?.slice(0, 100)}`);
-      if (!(rProfiles.status === 200 && Array.isArray(rProfiles.json) && rProfiles.json.length === 0)) problems.push(`bar_staff leyó profiles: ${JSON.stringify(rProfiles.json)?.slice(0, 100)}`);
+      // own-or-admin: leer SU propio perfil es legítimo; lo prohibido es ver perfiles ajenos
+      const foreign =
+        rProfiles.status === 200 && Array.isArray(rProfiles.json)
+          ? rProfiles.json.filter((r) => r.id !== fixture.barUserId)
+          : null;
+      if (foreign === null) problems.push(`profiles: HTTP ${rProfiles.status}`);
+      else if (foreign.length > 0) problems.push(`bar_staff leyó perfiles ajenos: ${JSON.stringify(foreign)?.slice(0, 100)}`);
       if (after.json?.[0]?.title?.startsWith(`${PREFIX} HACK_BAR`)) problems.push('el título del evento quedó modificado');
       if (problems.length === 0) pass('S13', 'RLS: bar_staff no muta eventos ni lee profiles de terceros', 'PATCH de evento afectó 0 filas, profiles vacío y el evento intacto');
       else fail('S13', 'RLS: bar_staff no muta eventos ni lee profiles de terceros', problems.join(' | '));
