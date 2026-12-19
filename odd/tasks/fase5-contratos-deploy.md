@@ -229,3 +229,23 @@ actual del repo (leído al inicio de la fase).
   `9740e47`). Verificación: `npx tsc --noEmit` exit 0, `npm run build` exit 0,
   `node --check scripts/smoke-test.mjs` OK, suite re-ejecutada → 13 casos: 2 PASS / 0 FAIL /
   11 SKIPPED (exit 0; con entorno el S08 ahora pasará porque la RPC existe).
+- **L17 — Revisión nativa de la RPC con corrección acotada (evidencia):** assess → tier
+  **high** (`hot_path` security en `mp-webhook`), `reviewDue: true` → linaje
+  `review-33b7c65fcaeca912` (risk/resilience/reliability). Incidentes y resolución: (a) el
+  resultado del reviewer **resilience** fue rechazado en admisión (`invalid_request`: el payload
+  generado no traía arrays `findings`/`evidence`; bytes preservados en
+  `.git/gentle-ai/rejected-results/…`) → STATUS fresco reofreció resilience+reliability y
+  corrieron (forecast `model_runs: 2`); (b) el refuter puso el estado en **`correction_required`**
+  con R1-001 (CRITICAL) + R3-001 (BLOCKER): los predicados `status in ('pending','active')` de
+  `0004` usaban un literal `'active'` que puede no existir en el enum según el contrato
+  documentado → plan de corrección de **4 diff lines** (presupuesto 95) → fix en commit
+  `644703d` (`= 'pending'` en la CTE de stock y en la activación); (c) el binding de la
+  validación dirigida no casaba por serialización (2 intentos) → resumido con
+  `gentle_review_run` por linaje → validador ejecutado (forecast `model_runs: 1`,
+  `review-validator`) → **`approved`**, `authority: burned`, `delivery: ordinary-repository-policy`.
+  4 advisory findings nuevos (informativos): R1-002 (clamp `greatest(0,…)` puede absorber un
+  hueco de reserva en silencio), R1-003 y R4-string-coercion-undefined (`String(paymentId)`
+  puede persistir `'undefined'` y chocar con el UNIQUE de `mp_payment_id`; sugiere
+  `paymentId ? String(paymentId) : null`), R4-silent-nonconfirmation (la RPC responde
+  `confirmed:false` con éxito y el EF devuelve 200 a MP → MP deja de reintentar si la orden
+  expiró sin alerta).
