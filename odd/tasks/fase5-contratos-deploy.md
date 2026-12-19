@@ -249,3 +249,14 @@ actual del repo (leído al inicio de la fase).
   `paymentId ? String(paymentId) : null`), R4-silent-nonconfirmation (la RPC responde
   `confirmed:false` con éxito y el EF devuelve 200 a MP → MP deja de reintentar si la orden
   expiró sin alerta).
+- **L18 — Ajustes advisories antes del merge (verbatim):** "Aplicá los 2 ajustes advisories
+  rápidos antes de mergear a `main`: 1. En `mp-webhook`: pasar `p_mp_payment_id: paymentId ?
+  String(paymentId) : null` para evitar guardar el literal 'undefined'. 2. En
+  `0004_confirm_order_payment.sql` y `mp-webhook`: asegurar que si la orden no está `pending` ni
+  `paid` (por ejemplo, expirada), la RPC retorne un indicador claro (ej. `confirmed: false`) y
+  `mp-webhook` lo registre con `console.warn` para no silenciar pagos sin entrada. Verificá
+  `npx tsc --noEmit`, `npm run build` y `node --check scripts/smoke-test.mjs`. No modifiques
+  `.env*`." Evidencia: los tres comandos exit 0; commit `cdae992`. La RPC ya retornaba
+  `confirmed:false` + `reason` en ambos casos (order_not_found / order_not_pending): se
+  documentó el contrato en el header de `0004` y el webhook ahora lo consume con
+  `console.warn` + `{success:false, reason}` (conservando 200 para no buclear a MP).
