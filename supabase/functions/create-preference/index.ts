@@ -137,7 +137,7 @@ Deno.serve(async (req) => {
       total_amount: totalAmount,
       status: 'pending',
       expires_at: reservedUntil,
-      is_status_public: false,
+      show_status_to_attendee: false,
     })
     .select()
     .single();

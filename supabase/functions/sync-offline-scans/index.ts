@@ -145,8 +145,10 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        // 3. Estado distinto de 'valid': solo registrar el intento
-        if (ticket.status !== 'valid') {
+        // 3. Estado distinto de 'valid' Y sin uso previo: solo registrar el
+        //    intento. Un ticket 'used' (o con used_at) cae abajo, en la ruta de
+        //    conflicto — era un doble escaneo/offline, no un QR inválido.
+        if (ticket.status !== 'valid' && ticket.used_at === null) {
           await insertAuditLog(supabase, {
             ticket_id: ticket.id,
             event_id: body.event_id,
