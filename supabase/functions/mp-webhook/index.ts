@@ -77,6 +77,7 @@ Deno.serve(async (req) => {
 
   const { error: confirmError } = await supabase.rpc('confirm_order_payment', {
     p_order_id: orderId,
+    p_mp_payment_id: String(paymentId),
   });
 
   if (confirmError) {
