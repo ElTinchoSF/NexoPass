@@ -12,6 +12,11 @@
 --   * Transaccional: todo el confirmado ocurre en una sola transacción.
 --   * Idempotente: orden ya 'paid' → retorna sin duplicar tickets ni volver a
 --     mover stock; una segunda entrega del webhook es un no-op.
+--   * Indicador claro de no-confirmación: si la orden no existe o no está en
+--     'pending' (p.ej. expirada y liberada), retorna jsonb con
+--     confirmed:false + reason ('order_not_found' / 'order_not_pending');
+--     mp-webhook lo registra con console.warn para no silenciar pagos sin
+--     entrada (advisory R4-silent-nonconfirmation).
 --   * Seguro ante concurrencia: FOR UPDATE sobre la orden serializa entregas
 --     simultáneas de MP (la segunda ve 'paid' y sale por la rama idempotente).
 --   * Permisos: solo backend (service_role) puede ejecutarla.

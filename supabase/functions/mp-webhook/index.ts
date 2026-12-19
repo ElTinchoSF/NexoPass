@@ -75,14 +75,29 @@ Deno.serve(async (req) => {
 
   const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
 
-  const { error: confirmError } = await supabase.rpc('confirm_order_payment', {
+  // paymentId condicional: String(undefined/null) guardaría el literal
+  // 'undefined' en mp_payment_id (UNIQUE) — advisory R4-string-coercion-undefined
+  const { data: confirmResult, error: confirmError } = await supabase.rpc('confirm_order_payment', {
     p_order_id: orderId,
-    p_mp_payment_id: String(paymentId),
+    p_mp_payment_id: paymentId ? String(paymentId) : null,
   });
 
   if (confirmError) {
     console.error('confirm_order_payment error:', confirmError);
     return jsonResponse({ error: 'Failed to confirm payment' }, 200); // Still 200 to avoid MP retries
+  }
+
+  // La RPC responde confirmed:false cuando la orden no existe o no está en
+  // 'pending' (p.ej. expirada y liberada por release_expired_orders): se registra
+  // con warn para NO silenciar un pago aprobado que no emitió entradas
+  // (advisory R4-silent-nonconfirmation). Se responde 200 para no meter a MP en
+  // un bucle de reintentos sobre un estado que no va a cambiar solo.
+  if (confirmResult && confirmResult.confirmed === false) {
+    console.warn(
+      'confirm_order_payment: pago aprobado sin confirmar',
+      JSON.stringify({ order_id: orderId, payment_id: paymentId ?? null, ...confirmResult })
+    );
+    return jsonResponse({ success: false, reason: confirmResult.reason ?? 'not_confirmed' }, 200);
   }
 
   // Respond 200 OK to MP to avoid retries
