@@ -284,3 +284,22 @@ actual del repo (leído al inicio de la fase).
   secrets ("sensitive path: secrets") incluso con aprobación vía pregunta → el usuario
   corre `scripts/configure-nexo-runtime.sh` (opción 2 elegida); claves anon/service_role
   ya obtenidas en `/tmp/nexopass.env` (0600, sin imprimir) para el smoke test.
+- **L21 — Saga del smoke real y sus fixes (commits `f02addb`, `0d7aa69`):** primera corrida
+  **7 PASS / 2 FAIL / 11 SKIP** → S05 (`orders.show_status_to_attendee` inexistente en 0001:
+  es `is_status_public`) y FX1 (trigger `handle_new_user` plpgsql seguía diciendo `role` tras
+  el rename de 0003 — el texto de los cuerpos de funciones NO se reescribe) → aprobación del
+  usuario → **0005** (trigger con `global_role` + renames `orders.is_status_public →
+  show_status_to_attendee` y `tickets.holder_name → holder_full_name`) + ajuste de
+  `create-preference` → segunda corrida **10 PASS / 3 FAIL** → probe `rpc/is_admin` probó
+  `column "role" does not exist` (SQL functions tampoco se auto-renombra; la primera corrida
+  lo disimuló porque `profiles` estaba vacía y la policy no evaluó filas) → **0006** (rebuild
+  de `is_admin`), fix de clasificación de conflicto en `sync-offline-scans` (`used` → ruta de
+  conflicto, no `scanned_invalid`) y `email_confirm: true` en el fixture → tercera corrida
+  **12 PASS / 1 FAIL** (S13 mandaba el JWT de usuario como `apikey` y exigía profiles vacío
+  aunque el perfil propio es legítimo) → fixes del script → **cuarta corrida: 13/13 PASS,
+  0 FAIL, 0 SKIPPED, exit 0**, con fixtures `SMOKE_TEST_` creados y limpiados.
+- **L22 — Publicación (estado final):** `git push -u origin main` ✓ (los 2 secrets de Actions
+  ya cargados por el script del usuario); Pages creado y migrado a `build_type: workflow`;
+  workflow `Deploy to GitHub Pages` **success** (run 50511281333/50511552330) tras re-trigger
+  para sobrescribir el build legacy; sitio en `https://ElTinchoSF.github.io/NexoPass/`.
+  Pendiente único: `MP_ACCESS_TOKEN` de Mercado Pago.
