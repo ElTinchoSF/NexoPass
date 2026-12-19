@@ -128,16 +128,20 @@ Deno.serve(async (req) => {
         // 2. No existe: desde 0002_align_contracts.sql ticket_id es nullable en
         //    ticket_audit_logs, así que el intento con qr_token inexistente se audita.
         if (!ticket) {
+          // Tolerancia total al tipo: null/undefined/valor raro nunca lanza
+          // TypeError (el slice corre sobre un string ya coercido y acotado),
+          // y el mismo token acotado se usa en el log para no exponerlo completo.
+          const safeToken = String(scan.qr_token ?? '').slice(0, SAFE_QR_TOKEN_MAX);
           await insertAuditLog(supabase, {
             ticket_id: null,
             event_id: body.event_id,
             actor_id: null,
             action: 'scanned_invalid',
             previous_value: null,
-            new_value: `qr_token inexistente: ${scan.qr_token.slice(0, SAFE_QR_TOKEN_MAX)}`,
+            new_value: `qr_token inexistente: ${safeToken}`,
             device_timestamp: scan.scanned_at,
           });
-          console.warn(`sync-offline-scans: ticket not found for qr_token=${scan.qr_token}`);
+          console.warn(`sync-offline-scans: ticket not found for qr_token=${safeToken}`);
           continue;
         }
 
