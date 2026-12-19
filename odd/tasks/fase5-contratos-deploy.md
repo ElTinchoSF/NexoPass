@@ -42,7 +42,17 @@ actual del repo (leído al inicio de la fase).
   `venue_name`), y dejar explícito `ALTER TABLE ... ALTER COLUMN status SET DEFAULT 'pending'`
   en archivo separado del `ADD VALUE` del enum para que las migraciones corran limpias de punta
   a punta en Supabase.
-- **Restricción nueva:** "No modifiques archivos `.env*`. Verificar con `npx tsc --noEmit` y
+- **S8 — Suite de Smoke Tests pre-producción (`scripts/smoke-test.mjs`):** "crear un script
+  temporal de pruebas … que lea las variables de entorno desde el shell (`SUPABASE_URL`,
+  `SUPABASE_ANON_KEY`, y opcionalmente `SUPABASE_SERVICE_ROLE_KEY` …). No modifiques archivos
+  `.env*`." Casos: build (`tsc` + `npm run build` + `dist/index.html` y `dist/404.html`);
+  `create-preference` rechaza campos faltantes y nombres duplicados; `mp-webhook` idempotente
+  (dos envíos, sin duplicar tickets ni stock); `recover-tickets` válido e inválido sin fugas;
+  `sync-offline-scans` con doble escaneo (conflicto sin 500) y `qr_token` null/inexistente;
+  RLS (anónimo y `bar_staff` sin acceso admin ni mutaciones). Datos con prefijo `SMOKE_TEST_`
+  y limpieza final. Faltantes → `SKIPPED (falta variable/deploy)` con el comando exacto.
+  Reporte final: tabla `ID | Caso | Estado | Detalle`.
+- **Restricción nueva:** "No modificar archivos `.env*`. Verificar con `npx tsc --noEmit` y
   `npm run build`."
 - **Restricción (fase):** "No modificar archivos `.env*` por política del harness." Verificación final:
   "`npx tsc --noEmit` y `npm run build` para confirmar 0 errores y `dist/` limpio."
@@ -72,6 +82,8 @@ actual del repo (leído al inicio de la fase).
 - T10 (S6) — Blindar `insertAuditLog` + truncar `qr_token` en la EF — parent — commit `1137150`.
 - T11 (S7) — Validación de secrets en `deploy.yml` — parent — commit `04f8f38`.
 - T12 — `npx tsc --noEmit` + `npm run build`, commits y cierre — parent — verificado en L9.
+- T13 (S8) — Crear `scripts/smoke-test.mjs` con los 13 casos y gating de SKIPPED — parent — pendiente.
+- T14 — Ejecutar la suite, commits, Log y cierre con `Risk:` — parent — pendiente.
 
 ## Log
 
@@ -165,3 +177,22 @@ actual del repo (leído al inicio de la fase).
   como `role` — sin alinearla, la query del checklist fallaría y `useAuth`/`RoleGuard` leerían
   `undefined` en un BD recién creada con `0001`. Se agregó a `0003` el rename idempotente
   `role → global_role` (sección 4 del archivo), documentado en el propio archivo y en 6.3.
+- **L13 — Request de Smoke Tests (verbatim):** "Vamos a ejecutar una suite de pruebas
+  automatizadas (Smoke Tests pre-producción) sobre `Suite_Entradas` antes de hacer la prueba
+  física en celulares. … 1. Crear un script temporal de pruebas (por ejemplo
+  `scripts/smoke-test.mjs` …) que lea las variables de entorno desde el shell … No modifiques
+  archivos `.env*`. 2. Casos: validación de entorno y build; `create-preference` (campos
+  faltantes, 1 ticket = 1 nombre único); `mp-webhook` (idempotencia); `recover-tickets`
+  (válido e inválido); `sync-offline-scans` (colisión y resiliencia); rutas y RLS (anónimo o
+  `bar_staff` sin acceso admin). 3. Faltantes → SKIPPED con la variable/comando exacto.
+  4. Tabla resumen ID | Caso | Estado | Detalle."
+- **L14 — Evidencia de ejecución de la suite (T14):** `node scripts/smoke-test.mjs` sin
+  credenciales en el shell → **13 casos: 2 PASS, 0 FAIL, 11 SKIPPED, exit 0**. PASS reales:
+  S01 (`npx tsc --noEmit` exit 0) y S02 (`npm run build` exit 0 + `dist/index.html` y
+  `dist/404.html` presentes). Los 11 SKIPPED listan la variable exacta (`SUPABASE_URL` /
+  `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY`) o el comando de deploy faltante.
+  Hallazgo estático incorporado como caso S08: **`confirm_order_payment` no existe en ninguna
+  migración** (grep confirmado), por lo que `mp-webhook` no podrá aprobar pagos hasta crear la
+  RPC — la suite lo marcará FAIL cuando corra con entorno. Corrección durante el desarrollo:
+  un PATCH a `ticket_tiers` sin filtro `id` en el fixture (marcaba TODAS las tandas) fue
+  eliminado antes de ejecutar; solo queda el update acotado al `tier_id` del fixture.
