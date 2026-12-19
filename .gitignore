@@ -16,3 +16,5 @@ dist-ssr/
 
 # TypeScript incremental cache
 *.tsbuildinfo
+# Supabase CLI local temp
+supabase/.temp/

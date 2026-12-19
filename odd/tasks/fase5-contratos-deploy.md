@@ -270,3 +270,17 @@ actual del repo (leído al inicio de la fase).
   disparan el warn), R1-log-payload-spread (listar campos explícitos en vez de spread),
   R1-reason-oracle (devolver `reason` en el HTTP es un oráculo de estado de la orden; MP no lo
   necesita) y R3-001 (falta prueba de comportamiento de la rama con RPC simulada).
+- **L20 — Alta real de NexoPass y hallazgos en vivo:** proyecto `NexoPass`
+  (`jbsxapjjivafbuzxztbq`, `sa-east-1`, `ACTIVE_HEALTHY`) creado y vinculado; migraciones
+  aplicadas con `supabase db push --remote --yes`. **Primer intento FALLÓ en 0002** con
+  `ERROR: unsafe use of new value "valid" ... SQLSTATE 55P04` — el `SET DEFAULT 'valid'` de
+  0002 usa un valor agregado en la MISMA transacción (el hallazgo R3-002/R1-enum-addvalue que
+  el refuter había refutado era CORRECTO; quedó probado en vivo). Fixes: se eliminó el
+  `SET DEFAULT` de 0002 (redundante: 0003 fija el default final `'pending'` en archivo
+  separado) y se envolvió el DO de 0003 con `exception when others` + warning (55P04 no
+  aborta el push). Re-push: `0002→0003→0004` OK. Deploy de funciones: 3/4 OK y
+  `create-preference` falló al bundlear (`_shared/qr.ts` importaba `'crypto'` sin prefijo →
+  Deno exige `node:crypto`) → fix + redeploy OK. El harness bloqueó el comando de carga de
+  secrets ("sensitive path: secrets") incluso con aprobación vía pregunta → el usuario
+  corre `scripts/configure-nexo-runtime.sh` (opción 2 elegida); claves anon/service_role
+  ya obtenidas en `/tmp/nexopass.env` (0600, sin imprimir) para el smoke test.
