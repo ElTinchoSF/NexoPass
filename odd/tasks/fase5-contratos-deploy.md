@@ -52,8 +52,16 @@ actual del repo (leído al inicio de la fase).
   RLS (anónimo y `bar_staff` sin acceso admin ni mutaciones). Datos con prefijo `SMOKE_TEST_`
   y limpieza final. Faltantes → `SKIPPED (falta variable/deploy)` con el comando exacto.
   Reporte final: tabla `ID | Caso | Estado | Detalle`.
-- **Restricción nueva:** "No modificar archivos `.env*`. Verificar con `npx tsc --noEmit` y
-  `npm run build`."
+- **S9 — Migración `supabase/migrations/0004_confirm_order_payment.sql`** (sin tocar
+  `0001`-`0003`): RPC `public.confirm_order_payment(...)` detectada como ausente por el caso
+  S08 del smoke test. Debe alinearse con la firma exacta de `mp-webhook`
+  (`rpc('confirm_order_payment', { p_order_id })`): `SECURITY DEFINER`, transaccional e
+  **idempotente** (orden ya pagada → retorna sin duplicar tickets ni re-descontar stock),
+  pendiente → `status='paid'`, guardar `mp_payment_id` si llega, activar tickets a `valid`,
+  asegurar tokens (`qr_signature`) en BD y mover stock `reserved_count → sold_count` de forma
+  atómica; `REVOKE ALL FROM PUBLIC, anon, authenticated` + `GRANT EXECUTE TO service_role`.
+  Checklist actualizado a orden `0001 → 0002 → 0003 → 0004`. Verificación: `npx tsc
+  --noEmit`, `npm run build` y `node --check scripts/smoke-test.mjs`.
 - **Restricción (fase):** "No modificar archivos `.env*` por política del harness." Verificación final:
   "`npx tsc --noEmit` y `npm run build` para confirmar 0 errores y `dist/` limpio."
 
@@ -82,8 +90,11 @@ actual del repo (leído al inicio de la fase).
 - T10 (S6) — Blindar `insertAuditLog` + truncar `qr_token` en la EF — parent — commit `1137150`.
 - T11 (S7) — Validación de secrets en `deploy.yml` — parent — commit `04f8f38`.
 - T12 — `npx tsc --noEmit` + `npm run build`, commits y cierre — parent — verificado en L9.
-- T13 (S8) — Crear `scripts/smoke-test.mjs` con los 13 casos y gating de SKIPPED — parent — pendiente.
-- T14 — Ejecutar la suite, commits, Log y cierre con `Risk:` — parent — pendiente.
+- T13 (S8) — Crear `scripts/smoke-test.mjs` con los 13 casos y gating de SKIPPED — parent — commit `33158bf`.
+- T14 — Ejecutar la suite, commits, Log y cierre con `Risk:` — parent — commit `ab17dbc`.
+- T15 (S9) — Crear `0004_confirm_order_payment.sql` alineado con la firma de `mp-webhook` — parent — pendiente.
+- T16 (S9) — Actualizar `DEPLOY_CHECKLIST.md` (orden 0001→0004) — parent — pendiente.
+- T17 — Verificación (`tsc`, `build`, `node --check`) + commits, Log y cierre — parent — pendiente.
 
 ## Log
 
@@ -196,3 +207,25 @@ actual del repo (leído al inicio de la fase).
   RPC — la suite lo marcará FAIL cuando corra con entorno. Corrección durante el desarrollo:
   un PATCH a `ticket_tiers` sin filtro `id` en el fixture (marcaba TODAS las tandas) fue
   eliminado antes de ejecutar; solo queda el update acotado al `tier_id` del fixture.
+- **L15 — Request de la RPC (verbatim):** "En el smoke test (`S08`) se detectó que la RPC
+  `confirm_order_payment` no existe en ninguna migración… Vamos a crearla y dejarla alineada
+  con `supabase/functions/mp-webhook/index.ts`. 1. Revisar la firma exacta… 2. Crear
+  `0004_confirm_order_payment.sql` (sin tocar `0001`, `0002` ni `0003`): `SECURITY DEFINER`,
+  transaccional e idempotente… si la orden ya está pagada no duplica tickets ni vuelve a
+  descontar stock; pendiente → pagada, guardar `payment_id`, activar tickets a `valid`,
+  asegurar tokens en BD y ajustar stock atómicamente; `REVOKE ALL FROM PUBLIC, anon,
+  authenticated; GRANT EXECUTE … TO service_role`. 3. Actualizar `DEPLOY_CHECKLIST.md` con
+  orden `0001 → 0002 → 0003 → 0004`. 4. Verificar `npx tsc --noEmit`, `npm run build` y
+  `node --check scripts/smoke-test.mjs`. No modificar archivos `.env*`."
+- **L16 — Evidencia y decisiones (T15-T17):** firma revisada en el EF:
+  `rpc('confirm_order_payment', { p_order_id })` — un solo parámetro uuid, retorno ignorado
+  (solo se chequea `error`), invocado con service role → función
+  `(p_order_id uuid, p_mp_payment_id text default null)` (PostgREST completa el default) con
+  retorno `jsonb` informativo. Decisión: el EF ahora pasa `p_mp_payment_id: String(paymentId)`
+  para que el parámetro no quede muerto (commit `4c29088`). `0004` también agrega
+  `tickets.qr_signature` (columna que insertan las EFs y leen TicketCard/GateScannerPage,
+  ausente en `0001`) con backfill desde `qr_token` — cubre "asegurar la persistencia de sus
+  tokens". Checklist actualizado en las dos listas de migraciones (secciones 1 y 6.2, commit
+  `9740e47`). Verificación: `npx tsc --noEmit` exit 0, `npm run build` exit 0,
+  `node --check scripts/smoke-test.mjs` OK, suite re-ejecutada → 13 casos: 2 PASS / 0 FAIL /
+  11 SKIPPED (exit 0; con entorno el S08 ahora pasará porque la RPC existe).
