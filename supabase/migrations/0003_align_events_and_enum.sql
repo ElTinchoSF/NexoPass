@@ -86,5 +86,44 @@ create trigger trg_events_updated_at
 --    'pending' = estado inicial de una entrada recién creada (la activación a
 --    'valid' la realiza el webhook de pago). Reemplaza al 'active' legado de
 --    0001 y al 'valid' que 0002 pudo fijar.
+--    Guarda defensiva: el SET DEFAULT solo se ejecuta si 'pending' existe en
+--    pg_enum (compatibilidad con cualquier versión de PostgreSQL/Supabase y
+--    con el caso de que los ADD VALUE no hayan podido correr).
 -- ----------------------------------------------------------------------------
-alter table public.tickets alter column status set default 'pending';
+do $$
+begin
+  if exists (
+    select 1
+    from pg_enum e
+    join pg_type t on t.oid = e.enumtypid
+    join pg_namespace n on n.oid = t.typnamespace
+    where t.typname = 'ticket_status'
+      and n.nspname = 'public'
+      and e.enumlabel = 'pending'
+  ) then
+    alter table public.tickets alter column status set default 'pending';
+  else
+    raise warning '0003: el valor pending no existe en public.ticket_status; se omite SET DEFAULT (agregalo con ALTER TYPE ... ADD VALUE y re-ejecuta).';
+  end if;
+end $$;
+
+-- ----------------------------------------------------------------------------
+-- 4. profiles: alinear el nombre de la columna de rol con src/types/database.ts.
+--    0001 la crea como `role`; el frontend (useAuth, AdminDashboardPage y la
+--    query de promoción a admin del checklist) usa `global_role`.
+--    Renombrar la columna actualiza automáticamente funciones/políticas RLS que
+--    la referencian (is_admin, can_manage_event, etc.).
+--    Idempotente: renombra solo si existe `role` y todavía no `global_role`.
+-- ----------------------------------------------------------------------------
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'role'
+  ) and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'global_role'
+  ) then
+    alter table public.profiles rename column role to global_role;
+  end if;
+end $$;
