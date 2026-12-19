@@ -34,6 +34,12 @@ echo "→ Claves listas (no se muestran)."
 
 # 2) Secrets de Supabase Edge Functions
 echo "→ supabase secrets set (Supabase)..."
+# MP_ACCESS_TOKEN: del entorno si existe; si no, pedirlo oculto (sin historial de shell)
+if [ -z "${MP_ACCESS_TOKEN:-}" ] && [ -t 0 ]; then
+  read -r -s -p "   MP_ACCESS_TOKEN (se oculta; Enter para omitir): " MP_INPUT || true
+  echo
+  if [ -n "${MP_INPUT:-}" ]; then MP_ACCESS_TOKEN="$MP_INPUT"; fi
+fi
 if [ -n "${MP_ACCESS_TOKEN:-}" ]; then
   echo "   MP_ACCESS_TOKEN: presente en el shell → se incluye."
   supabase secrets set \
