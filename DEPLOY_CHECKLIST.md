@@ -4,15 +4,21 @@ Orden exacto de ejecución. Cada paso es bloqueante para el siguiente.
 
 ## 1. Base de datos (Supabase → SQL Editor o CLI)
 
-Aplicar **en este orden** (nunca al revés; `0002` es idempotente):
+Aplicar **en este orden** (nunca al revés; `0002`-`0004` son idempotentes):
 
 1. `supabase/migrations/0001_initial_schema.sql` — esquema completo + RLS + funciones RPC.
 2. `supabase/migrations/0002_align_contracts.sql` — alineación de contratos:
    enum `ticket_status` (`pending`/`valid`), `tickets.has_sync_conflict`,
-   default `status = 'valid'`, `ticket_audit_logs.ticket_id` nullable.
+   `ticket_audit_logs.ticket_id` nullable.
+3. `supabase/migrations/0003_align_events_and_enum.sql` — `events` alineado
+   (`status`, `total_capacity`, `created_by`, `updated_at`), `SET DEFAULT
+   'pending'` con guarda `DO` y `profiles.role → global_role`.
+4. `supabase/migrations/0004_confirm_order_payment.sql` — RPC
+   `confirm_order_payment` (idempotente, solo `service_role`) + columna
+   `tickets.qr_signature`.
 
 ```bash
-supabase db push   # aplica ambas en orden
+supabase db push   # aplica 0001 → 0002 → 0003 → 0004 en orden
 ```
 
 ## 2. Secrets de Supabase Edge Functions
@@ -101,7 +107,7 @@ En **SQL Editor**: pegar y ejecutar uno por uno, **en este orden** (nunca al
 revés). Alternativa con CLI desde la raíz del repo:
 
 ```bash
-supabase db push   # aplica 0001 → 0002 → 0003 en orden
+supabase db push   # aplica 0001 → 0002 → 0003 → 0004 en orden
 ```
 
 1. `supabase/migrations/0001_initial_schema.sql` — esquema + RLS + RPC.
@@ -110,6 +116,9 @@ supabase db push   # aplica 0001 → 0002 → 0003 en orden
 3. `supabase/migrations/0003_align_events_and_enum.sql` — `events` alineado
    (`status`, `total_capacity`, `created_by`, `updated_at`), `SET DEFAULT
    'pending'` con guarda `DO` y `profiles.role → global_role`.
+4. `supabase/migrations/0004_confirm_order_payment.sql` — RPC
+   `confirm_order_payment` (idempotente, ejecutable solo por `service_role`) y
+   columna `tickets.qr_signature`.
 
 ### 6.3 Promover tu usuario a `admin`
 
