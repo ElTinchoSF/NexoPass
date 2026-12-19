@@ -33,12 +33,14 @@ alter table public.tickets
   add column if not exists has_sync_conflict boolean not null default false;
 
 -- ----------------------------------------------------------------------------
--- 3. Default de tickets.status: alineado al valor vigente de entrada emitida
---    ('valid' en database.ts) en lugar del legado 'active' de 0001.
---    (Las altas del código siempre envían status explícito; esto cubre altas
---    implícitas ajenas al frontend.)
+-- 3. (DEFAULT de tickets.status) ELIMINADO en este archivo: PostgreSQL rechaza
+--    usar un valor de enum recién agregado en la MISMA transacción
+--    (ERROR: unsafe use of new value "valid" ... SQLSTATE 55P04, observado en
+--    vivo durante el primer `supabase db push` de NexoPass). Además, el default
+--    final lo fija 0003_align_events_and_enum.sql en un archivo/transacción
+--    separado, con el valor correcto ('pending'), por lo que este cambio era
+--    redundante. (Las altas del código siempre envían status explícito.)
 -- ----------------------------------------------------------------------------
-alter table public.tickets alter column status set default 'valid';
 
 -- ----------------------------------------------------------------------------
 -- 4. ticket_audit_logs.ticket_id nullable: permite auditar intentos de escaneo

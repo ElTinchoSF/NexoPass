@@ -101,7 +101,15 @@ begin
       and n.nspname = 'public'
       and e.enumlabel = 'pending'
   ) then
-    alter table public.tickets alter column status set default 'pending';
+    begin
+      alter table public.tickets alter column status set default 'pending';
+    exception
+      -- 55P04: el valor 'pending' se agregó en esta misma transacción (si el
+      -- runner agrupa migraciones); no debe abortar el push. El default se
+      -- fija en la siguiente corrida, cuando el valor ya esté commiteado.
+      when others then
+        raise warning '0003: no se pudo fijar tickets.status default: % (SQLSTATE %)', sqlerrm, sqlstate;
+    end;
   else
     raise warning '0003: el valor pending no existe en public.ticket_status; se omite SET DEFAULT (agregalo con ALTER TYPE ... ADD VALUE y re-ejecuta).';
   end if;
