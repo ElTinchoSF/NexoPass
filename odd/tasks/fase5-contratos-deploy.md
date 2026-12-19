@@ -148,3 +148,20 @@ actual del repo (leído al inicio de la fase).
   `authority: burned`, `delivery: ordinary-repository-policy`. Hallazgos informativos quedan
   como trabajo posterior: guarda DO para el SET DEFAULT, `String(qr_token ?? '')` antes del
   slice y trazado completo del token en `console.warn` (pre-existente).
+- **L11 — Cierre técnico pre-deploy (verbatim):** "Vamos a cerrar los últimos detalles técnicos
+  y dejar lista la guía exacta de deploy antes de mergear a `main`… 1. En `sync-offline-scans`:
+  Asegurar `String(qr_token ?? '').slice(0, SAFE_QR_TOKEN_MAX)` antes de truncar… Acotar el
+  `raw_qr_token` también en el `console.warn`. 2. En `0003_align_events_and_enum.sql`: Agregar
+  una guarda defensiva en bloque `DO $$ … $$` verificando que el valor 'pending' exista en
+  `pg_enum` … antes de ejecutar `SET DEFAULT 'pending'`. 3. Actualizar `DEPLOY_CHECKLIST.md`
+  agregando la sección **'Comandos exactos de Deploy y Verificación'**: git checkout/merge/push,
+  orden exacto de 0001→0002→0003, query para promover tu usuario a `global_role = 'admin'`,
+  `supabase secrets set` con placeholders, `supabase functions deploy` de las 4 funciones
+  (`--no-verify-jwt` únicamente en `mp-webhook`) y checklist de QA final en celular. No
+  modificar `.env*`; verificar con `npx tsc --noEmit` y `npm run build`."
+- **L12 — Evidencia y decisión de alcance (T4):** `npx tsc --noEmit` → exit 0; `npm run build`
+  → exit 0. Commits: `755c474` (EF), `09922fb` (0003), `34c4600` (checklist). **Ampliación
+  justificada:** la query de admin pedida en T3 usa `global_role`, pero `0001` crea la columna
+  como `role` — sin alinearla, la query del checklist fallaría y `useAuth`/`RoleGuard` leerían
+  `undefined` en un BD recién creada con `0001`. Se agregó a `0003` el rename idempotente
+  `role → global_role` (sección 4 del archivo), documentado en el propio archivo y en 6.3.
