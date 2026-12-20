@@ -44,7 +44,7 @@ export default function HomePage() {
       <div className="text-center">
         <h1 className="text-2xl font-bold text-gray-800 mb-2">Eventos disponibles</h1>
         <p className="text-gray-600">
-          Compra tus entradas para eventos de salsa y bachata. Cada entrada incluye un QR individual por asistente.
+          Compra tus entradas para eventos en segundos. Cada entrada incluye un QR individual por asistente.
         </p>
       </div>
 
