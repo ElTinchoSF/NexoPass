@@ -16,16 +16,26 @@ trap 'rm -f "$ENVF" /tmp/nx_keys.json' EXIT
 # 1) Claves anon + service_role (si no las tenemos ya en el temporal)
 if [ ! -s "$ENVF" ]; then
   echo "→ Obteniendo claves del proyecto (no se imprimen)..."
-  supabase projects api-keys --remote="$REF" > /tmp/nx_keys.json
+  NO_COLOR=1 supabase projects api-keys --remote="$REF" > /tmp/nx_keys.json 2>/tmp/nx_keys.err || {
+    echo "   ✗ Falló supabase projects api-keys:"; head -c 300 /tmp/nx_keys.err; exit 1;
+  }
   node -e '
     const fs = require("fs");
-    const d = JSON.parse(fs.readFileSync("/tmp/nx_keys.json", "utf8"));
+    const raw = fs.readFileSync("/tmp/nx_keys.json", "utf8");
+    // La CLI puede anteponer líneas de progreso ("◇ Fetch…", "│"): extraer
+    // el substring JSON sin volcar claves si algo falla.
+    const sO = raw.indexOf("{"), sA = raw.indexOf("[");
+    const start = sO === -1 ? sA : (sA === -1 ? sO : Math.min(sO, sA));
+    const end = Math.max(raw.lastIndexOf("}"), raw.lastIndexOf("]"));
+    if (start === -1 || end < start) { console.error("No se encontró JSON en la salida de api-keys."); process.exit(1); }
+    let d;
+    try { d = JSON.parse(raw.slice(start, end + 1)); } catch (e) { console.error("JSON inválido en la salida de api-keys."); process.exit(1); }
     const arr = Array.isArray(d) ? d : (d.keys || d.api_keys || []);
     const anon = (arr.find(k => k.name === "anon") || {}).api_key;
     const svc  = (arr.find(k => k.name === "service_role") || {}).api_key;
     if (!anon || !svc) { console.error("No se encontraron las claves legacy anon/service_role."); process.exit(1); }
     fs.writeFileSync("/tmp/nexopass.env", `ANON_KEY=${anon}\nSERVICE_ROLE_KEY=${svc}\n`, { mode: 0o600 });
-  '
+  ' || { echo "   ✗ No se pudieron leer las claves (salida sin volcar):"; head -c 200 /tmp/nx_keys.json | sed 's/eyJ[A-Za-z0-9._-]*/[clave-oculta]/g'; exit 1; }
 fi
 set -a
 . "$ENVF"
