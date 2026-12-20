@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import type { EventRecord } from '../types/database';
+import { withRowType } from '../lib/query-result';
+import type { EventRecord, TicketTier } from '../types/database';
 
 export default function HomePage() {
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [tiersByEvent, setTiersByEvent] = useState<Record<string, TicketTier[]>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -26,6 +28,26 @@ export default function HomePage() {
       cancelled = true;
     };
   }, []);
+
+  // Tandas de los eventos listados (badge de tanda/precio/cupos)
+  useEffect(() => {
+    if (events.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const { data } = await withRowType<TicketTier[]>(
+        supabase.from('ticket_tiers').select('*').in('event_id', events.map((e) => e.id))
+      );
+      if (cancelled || !data) return;
+      const map: Record<string, TicketTier[]> = {};
+      for (const t of data) {
+        (map[t.event_id] ??= []).push(t);
+      }
+      setTiersByEvent(map);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [events]);
 
   const formatDate = (iso: string) => {
     try {
@@ -67,7 +89,7 @@ export default function HomePage() {
             to="/mis-entradas"
             className="w-full sm:w-auto rounded-lg border border-slate-600 px-6 py-3 font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
           >
-            Mis Entradas
+            Recuperar Mis Entradas
           </Link>
         </div>
         <Link
@@ -80,38 +102,58 @@ export default function HomePage() {
 
       {/* Listado de eventos publicados */}
       <section id="eventos" className="scroll-mt-20 space-y-4">
-        <h2 className="text-xl font-bold text-gray-800">Eventos disponibles</h2>
+        <h2 className="text-xl font-bold text-slate-100">Eventos disponibles</h2>
         {loading ? (
-          <div className="text-center py-10 text-gray-500">Cargando eventos...</div>
+          <div className="text-center py-10 text-slate-400">Cargando eventos...</div>
         ) : events.length === 0 ? (
-          <div className="text-center py-10 text-gray-500">
+          <div className="text-center py-10 text-slate-400">
             No hay eventos publicados en este momento.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {events.map((event) => (
-              <article
-                key={event.id}
-                className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 hover:shadow-md transition"
-              >
-                <h3 className="text-lg font-bold text-gray-800 mb-1">{event.title}</h3>
-                <p className="text-sm text-gray-500 mb-3">
-                  {event.venue_name} · {formatDate(event.starts_at)}
-                </p>
-                <Link
-                  to={`/evento/${event.slug}`}
-                  className="w-full py-3 bg-indigo-600 text-white rounded-lg font-medium hover:bg-indigo-700 transition-colors text-center"
+            {events.map((event) => {
+              const tiers = tiersByEvent[event.id] ?? [];
+              const first = tiers[0];
+              const available = first
+                ? Math.max(0, first.quota - first.sold_count - first.reserved_count)
+                : 0;
+              return (
+                <article
+                  key={event.id}
+                  className="bg-slate-900/80 border border-slate-800 rounded-xl p-5 hover:border-indigo-500/40 hover:shadow-lg transition"
                 >
-                  Ver detalle y comprar
-                </Link>
-              </article>
-            ))}
+                  <h3 className="text-lg font-bold text-slate-100 mb-1">{event.title}</h3>
+                  <p className="text-sm text-slate-400 mb-3">
+                    {event.venue_name} · {formatDate(event.starts_at)}
+                  </p>
+                  {first ? (
+                    <span className="inline-flex flex-wrap items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-xs font-semibold text-indigo-200 mb-3">
+                      {first.name} · ${Number(first.price).toLocaleString('es-AR')} ARS
+                      <span className="text-cyan-300">· {available} cupos</span>
+                      {tiers.length > 1 && (
+                        <span className="text-slate-400">+{tiers.length - 1} tandas</span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="inline-block rounded-full border border-slate-700 px-2.5 py-1 text-xs text-slate-400 mb-3">
+                      Sin tandas a la venta
+                    </span>
+                  )}
+                  <Link
+                    to={`/evento/${event.slug}`}
+                    className="block w-full py-3 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 text-white font-semibold hover:from-indigo-600 hover:to-cyan-600 transition-colors text-center"
+                  >
+                    Ver detalle y comprar
+                  </Link>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
 
-      <div className="pt-6 border-t border-gray-200 text-center">
-        <p className="text-sm text-gray-600 mb-3">
+      <div className="pt-6 border-t border-slate-800 text-center">
+        <p className="text-sm text-slate-400 mb-3">
           ¿Ya compraste antes?{' '}
           <Link to="/mis-entradas" className="text-indigo-600 font-medium hover:underline">
             Recuperar mis entradas

@@ -105,7 +105,10 @@ export default function TicketCard({ ticket }: TicketCardProps) {
         {ticket.tier_name ?? ticket.category}
       </p>
 
-      <div className="flex items-center justify-center mb-4">
+      <div
+        className="flex items-center justify-center mb-4 rounded-lg p-2"
+        style={{ backgroundColor: '#ffffff' }}
+      >
         <QRCodeCanvas value={payload} size={160} />
       </div>
 

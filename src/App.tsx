@@ -36,8 +36,9 @@ function resolveBasename(): string {
 export default function App() {
   return (
     <BrowserRouter basename={resolveBasename()}>
-      <Navbar />
-      <Routes>
+      <div className="min-h-screen bg-[#060913] text-slate-100">
+        <Navbar />
+        <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<AuthPage />} />
         <Route path="/evento/:slug" element={<EventDetailPage />} />
@@ -60,6 +61,7 @@ export default function App() {
         />
         <Route path="/puerta/:eventId" element={<GateScannerPage />} />
       </Routes>
+      </div>
     </BrowserRouter>
   );
 }

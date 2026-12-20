@@ -87,7 +87,7 @@ export default function AuthPage() {
         <button
           type="button"
           onClick={() => signInWithGoogle(from)}
-          className="w-full py-3 rounded-lg border border-gray-300 bg-white font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+          className="w-full py-3 rounded-lg border border-slate-700 bg-slate-800 font-medium text-slate-100 hover:bg-slate-700 transition-colors"
         >
           Continuar con Google
         </button>
@@ -104,7 +104,7 @@ export default function AuthPage() {
             type="button"
             onClick={() => switchMode('login')}
             className={`py-2 rounded-md text-sm font-medium transition-colors ${
-              mode === 'login' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'
+              mode === 'login' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400'
             }`}
           >
             Iniciar sesión
@@ -113,7 +113,7 @@ export default function AuthPage() {
             type="button"
             onClick={() => switchMode('signup')}
             className={`py-2 rounded-md text-sm font-medium transition-colors ${
-              mode === 'signup' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'
+              mode === 'signup' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400'
             }`}
           >
             Crear cuenta

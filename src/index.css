@@ -2,13 +2,21 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Paleta NexoPass: pizarra (slate) con acentos índigo y cian */
+/* ============================================================
+   Paleta NexoPass — modo oscuro completo
+   slate-950/900 con acentos índigo y cian.
+   ============================================================ */
 :root {
-  --nx-ink: #0f172a; /* slate-900 */
-  --nx-bg: #f8fafc; /* slate-50 */
-  --nx-accent: #6366f1; /* indigo-500 */
-  --nx-accent-2: #22d3ee; /* cyan-400 */
-  --nx-brand-dark: #020617; /* slate-950: chrome (Navbar/hero/favicon) */
+  color-scheme: dark;
+  --nx-bg: #060913;            /* fondo base (slate-950) */
+  --nx-surface: #0f172a;       /* superficies: slate-900 (antes bg-white) */
+  --nx-surface-2: #1e293b;     /* superficies altas: slate-800 (antes bg-gray-50/100) */
+  --nx-border: #1e293b;        /* bordes neutros: slate-800 */
+  --nx-border-strong: #334155; /* bordes de inputs: slate-700 */
+  --nx-text: #e2e8f0;          /* texto base: slate-200 */
+  --nx-accent: #6366f1;        /* indigo-500 */
+  --nx-accent-2: #22d3ee;      /* cyan-400 */
+  --nx-brand-dark: #020617;    /* chrome de marca: Navbar/hero */
 }
 
 html,
@@ -16,13 +24,13 @@ body,
 #root {
   margin: 0;
   padding: 0;
-  height: 100%;
+  min-height: 100%;
 }
 
 body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background-color: var(--nx-bg);
-  color: var(--nx-ink);
+  color: var(--nx-text);
 }
 
 /* Acentos de marca: foco y selección en índigo/cian */
@@ -39,4 +47,63 @@ body {
 /* El hero de inicio ancla con offset para el Navbar sticky */
 [id='eventos'] {
   scroll-margin-top: 4.5rem;
+}
+
+/* ============================================================
+   Capa de tema oscuro global
+   Las páginas usan utilidades claras de Tailwind (bg-white,
+   text-gray-800, border-gray-300…). Se oscurecen acá con
+   especificidad superior (body .clase) en vez de reescribir
+   miles de classNames. No se tocan colores semánticos
+   (verde/rojo/índigo/cian) ni text-white.
+   ============================================================ */
+
+/* Superficies */
+body .bg-white {
+  background-color: var(--nx-surface);
+}
+body .bg-gray-50,
+body .bg-gray-100 {
+  background-color: var(--nx-surface-2);
+}
+
+/* Bordes */
+body .border-gray-100,
+body .border-gray-200 {
+  border-color: var(--nx-border);
+}
+body .border-gray-300 {
+  border-color: var(--nx-border-strong);
+}
+
+/* Textos sobre superficies oscurecidas */
+body .text-gray-900,
+body .text-gray-800 {
+  color: #f1f5f9; /* slate-50 */
+}
+body .text-gray-700,
+body .text-gray-600 {
+  color: #cbd5e1; /* slate-300 */
+}
+body .text-gray-500,
+body .text-gray-400 {
+  color: #94a3b8; /* slate-400 */
+}
+
+/* Hover de botones claros */
+body .hover\:bg-gray-50:hover {
+  background-color: var(--nx-surface-2);
+}
+
+/* Inputs nativos: fondo oscuro consistente y placeholder legible */
+body input,
+body select,
+body textarea {
+  background-color: #0b1220;
+  color: var(--nx-text);
+}
+body input::placeholder,
+body textarea::placeholder,
+body select::placeholder {
+  color: #64748b;
 }
