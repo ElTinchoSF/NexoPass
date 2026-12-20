@@ -62,9 +62,9 @@ if [ -z "${MP_ACCESS_TOKEN:-}" ] && [ -t 0 ]; then
 fi
 if [ -n "${MP_ACCESS_TOKEN:-}" ]; then
   echo "   MP_ACCESS_TOKEN: presente en el shell → se incluye."
+  # SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY las inyecta la plataforma en las
+  # Edge Functions (rechaza nombres SUPABASE_* como secrets): no se declaran.
   supabase secrets set \
-    SUPABASE_URL="$API" \
-    SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
     MP_WEBHOOK_URL="${API}/functions/v1/mp-webhook" \
     QR_SIGNING_SECRET="$(openssl rand -hex 32)" \
     SITE_URL="https://ElTinchoSF.github.io/NexoPass/" \
@@ -73,8 +73,6 @@ if [ -n "${MP_ACCESS_TOKEN:-}" ]; then
 else
   echo "   MP_ACCESS_TOKEN: no está exportado → queda PENDIENTE (no se inventa)."
   supabase secrets set \
-    SUPABASE_URL="$API" \
-    SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
     MP_WEBHOOK_URL="${API}/functions/v1/mp-webhook" \
     QR_SIGNING_SECRET="$(openssl rand -hex 32)" \
     SITE_URL="https://ElTinchoSF.github.io/NexoPass/" \
