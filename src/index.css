@@ -2,6 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Paleta NexoPass: pizarra (slate) con acentos índigo y cian */
+:root {
+  --nx-ink: #0f172a; /* slate-900 */
+  --nx-bg: #f8fafc; /* slate-50 */
+  --nx-accent: #6366f1; /* indigo-500 */
+  --nx-accent-2: #22d3ee; /* cyan-400 */
+  --nx-brand-dark: #020617; /* slate-950: chrome (Navbar/hero/favicon) */
+}
+
 html,
 body,
 #root {
@@ -12,4 +21,22 @@ body,
 
 body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--nx-bg);
+  color: var(--nx-ink);
+}
+
+/* Acentos de marca: foco y selección en índigo/cian */
+:focus-visible {
+  outline: 2px solid var(--nx-accent-2);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--nx-accent);
+  color: #ffffff;
+}
+
+/* El hero de inicio ancla con offset para el Navbar sticky */
+[id='eventos'] {
+  scroll-margin-top: 4.5rem;
 }

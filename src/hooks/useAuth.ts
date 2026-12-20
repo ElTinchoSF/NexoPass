@@ -76,11 +76,13 @@ export function useAuth() {
     };
   }, [loadProfile]);
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithGoogle = useCallback(async (redirectTo?: string) => {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: `${window.location.origin}/mis-entradas`,
+        // Destino por defecto: /mis-entradas (compatibilidad con las pantallas
+        // existentes). AuthPage y Navbar pueden pasar su propio destino.
+        redirectTo: `${window.location.origin}${redirectTo ?? '/mis-entradas'}`,
       },
     });
     if (error) {
