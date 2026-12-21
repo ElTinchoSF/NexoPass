@@ -72,9 +72,13 @@ export default function AuthPage() {
   return (
     <div className="max-w-md mx-auto px-4 py-10">
       <div className="text-center mb-6">
-        <span className="inline-flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 text-white text-xl font-black mb-3">
-          N
-        </span>
+        <img
+          src={`${import.meta.env.BASE_URL}nexopass-icon.png`}
+          alt="NexoPass"
+          width={48}
+          height={48}
+          className="mx-auto mb-3 h-12 w-12"
+        />
         <h1 className="text-2xl font-bold text-gray-800">
           {mode === 'login' ? 'Iniciar sesión en NexoPass' : 'Crear tu cuenta NexoPass'}
         </h1>

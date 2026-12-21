@@ -155,9 +155,9 @@ export default function Navbar() {
           <img
             src={`${import.meta.env.BASE_URL}nexopass-icon.png`}
             alt="NexoPass"
-            width={32}
-            height={32}
-            className="h-8 w-8"
+            width={36}
+            height={36}
+            className="h-9 w-9"
           />
           <span className="text-white">NexoPass</span>
         </Link>
