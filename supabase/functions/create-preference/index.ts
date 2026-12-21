@@ -214,7 +214,16 @@ Deno.serve(async (req) => {
   if (!mpResponse.ok) {
     const err = await mpResponse.text();
     console.error('Mercado Pago preference error:', err);
-    return jsonResponse({ error: 'Failed to create Mercado Pago preference' }, 500);
+    // Detalle de MP (sin secretos: los errores de la API no incluyen el token)
+    // para poder diagnosticar desde el cliente.
+    return jsonResponse(
+      {
+        error: 'Failed to create Mercado Pago preference',
+        mp_status: mpResponse.status,
+        mp_detail: err.slice(0, 400),
+      },
+      500
+    );
   }
 
   const mpData = await mpResponse.json();

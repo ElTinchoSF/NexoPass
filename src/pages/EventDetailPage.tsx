@@ -166,8 +166,13 @@ export default function EventDetailPage() {
         const ctx = (error as { context?: Response }).context;
         if (ctx && typeof ctx.json === 'function') {
           try {
-            const body = (await ctx.json()) as { error?: string; message?: string; details?: string };
-            detail = body.error ?? body.message ?? body.details ?? detail;
+            const body = (await ctx.json()) as {
+              error?: string;
+              mp_detail?: string;
+              message?: string;
+              details?: string;
+            };
+            detail = body.mp_detail ?? body.error ?? body.message ?? body.details ?? detail;
           } catch {
             /* respuesta no JSON: nos quedamos con error.message */
           }
