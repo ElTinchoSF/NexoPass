@@ -118,9 +118,13 @@ export default function Navbar() {
     <nav className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4">
         <Link to="/" className="flex shrink-0 items-center gap-2 text-lg font-bold">
-          <span className="bg-gradient-to-br from-blue-500 via-indigo-500 to-purple-600 bg-clip-text text-2xl font-black leading-none text-transparent">
-            N
-          </span>
+          <img
+            src={`${import.meta.env.BASE_URL}nexopass-icon.png`}
+            alt="NexoPass"
+            width={32}
+            height={32}
+            className="h-8 w-8"
+          />
           <span className="text-white">NexoPass</span>
         </Link>
 
