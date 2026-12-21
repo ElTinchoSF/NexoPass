@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { withRowType } from '../lib/query-result';
 import { useAuth } from '../hooks/useAuth';
@@ -12,6 +13,7 @@ import type {
 
 export default function MyTicketsPage() {
   const { user, signOut } = useAuth();
+  const [searchParams] = useSearchParams();
 
   const [buyerEmail, setBuyerEmail] = useState('');
   const [buyerDni, setBuyerDni] = useState('');
@@ -19,6 +21,10 @@ export default function MyTicketsPage() {
   const [searched, setSearched] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // Auto-recuperación al volver de Mercado Pago
+  // (?status=approved&external_reference=<order_id>&payment_id=...)
+  const [auto, setAuto] = useState<null | 'loading' | 'done' | 'retry'>(null);
+  const [autoIds, setAutoIds] = useState<{ orderId: string; paymentId: string } | null>(null);
 
   // Si el usuario vino con Google, precargar su email
   useEffect(() => {
@@ -26,6 +32,45 @@ export default function MyTicketsPage() {
       setBuyerEmail((prev) => (prev ? prev : user.email ?? ''));
     }
   }, [user?.email]);
+
+  // Recuperación automática al volver de Mercado Pago: la Edge Function valida
+  // el pago contra MP (external_reference + payment_id) y sondea la
+  // confirmación de la orden (5 intentos cada 2 s por demora del webhook).
+  const runAutoRecovery = async (orderId: string, paymentId: string, tries = 5) => {
+    for (let i = 0; i < tries; i++) {
+      setAuto('loading');
+      try {
+        const { data, error } = await supabase.functions.invoke<{
+          ok: boolean;
+          reason?: string;
+          tickets?: RecoveredTicketView[];
+        }>('recover-by-payment', {
+          method: 'POST',
+          body: { order_id: orderId, payment_id: paymentId },
+        });
+        if (!error && data?.ok && Array.isArray(data.tickets)) {
+          setTickets(data.tickets);
+          setSearched(true);
+          setAuto('done');
+          return;
+        }
+      } catch {
+        /* red inestable: reintenta */
+      }
+      if (i < tries - 1) await new Promise((r) => setTimeout(r, 2000));
+    }
+    setAuto('retry');
+  };
+
+  useEffect(() => {
+    const orderId = searchParams.get('external_reference');
+    const paymentId = searchParams.get('payment_id');
+    const st = searchParams.get('status') ?? searchParams.get('collection_status');
+    if (!orderId || !paymentId || st !== 'approved') return;
+    setAutoIds({ orderId, paymentId });
+    void runAutoRecovery(orderId, paymentId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   // Si hay sesión con Google, mostrar también sus entradas vinculadas
   useEffect(() => {
@@ -144,6 +189,37 @@ export default function MyTicketsPage() {
           </p>
         )}
       </header>
+
+      {/* Banner del retorno de Mercado Pago */}
+      {auto && (
+        <div
+          role="status"
+          className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+            auto === 'loading'
+              ? 'border-cyan-400/40 bg-cyan-400/10 text-cyan-200'
+              : auto === 'done'
+                ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-400/40 bg-amber-500/10 text-amber-200'
+          }`}
+        >
+          {auto === 'loading' && '¡Pago aprobado! Cargando tus entradas…'}
+          {auto === 'done' && '¡Pago aprobado! Tus entradas están listas ↓'}
+          {auto === 'retry' && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>El pago todavía se está confirmando. Probá de nuevo en unos segundos.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (autoIds) void runAutoRecovery(autoIds.orderId, autoIds.paymentId, 1);
+                }}
+                className="rounded-lg border border-amber-400/50 px-3 py-1.5 text-xs font-semibold hover:bg-amber-400/10"
+              >
+                Reintentar
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Formulario público de recuperación (sin login) */}
       <form

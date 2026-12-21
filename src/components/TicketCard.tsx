@@ -10,15 +10,20 @@ export default function TicketCard({ ticket }: TicketCardProps) {
   const qrRef = useRef<HTMLDivElement>(null);
   const payload = JSON.stringify({ t: ticket.qr_token, s: ticket.qr_signature });
 
+  /** Fecha/hora legible en zona horaria de Argentina: 27/12/2026 · 20:12 hs */
   const formatDate = (iso: string) => {
     try {
-      return new Date(iso).toLocaleDateString('es-ES', {
+      const parts = new Intl.DateTimeFormat('es-AR', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        day: '2-digit',
+        month: '2-digit',
         year: 'numeric',
-        month: 'long',
-        day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      });
+        hour12: false,
+      }).formatToParts(new Date(iso));
+      const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+      return `${get('day')}/${get('month')}/${get('year')} · ${get('hour')}:${get('minute')} hs`;
     } catch {
       return iso;
     }
