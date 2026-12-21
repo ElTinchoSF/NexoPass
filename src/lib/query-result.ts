@@ -67,10 +67,13 @@ export async function rpcCall<T = unknown>(
   fn: string,
   args: Record<string, unknown>
 ): Promise<WriteResult<T>> {
-  const rpc = supabase.rpc as unknown as (
-    f: string,
-    a: Record<string, unknown>
-  ) => PromiseLike<{ data: unknown; error: PostgrestError | null }>;
-  const result = await rpc(fn, args);
+  // Importante: llamar como MÉTODO del cliente (client.rpc(...)) para que
+  // `this` quede bindeado. Extraer la función (supabase.rpc(...)) lanza un
+  // TypeError silencioso porque el método usa this.rest — por eso el clic en
+  // "Aprobar" no hacía nada ni mostraba error.
+  const client = supabase as unknown as {
+    rpc(f: string, a: Record<string, unknown>): PromiseLike<{ data: unknown; error: PostgrestError | null }>;
+  };
+  const result = await client.rpc(fn, args);
   return { data: result.data as T | null, error: result.error };
 }

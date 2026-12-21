@@ -72,6 +72,8 @@ export default function AdminDashboardPage() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [organizerRequests, setOrganizerRequests] = useState<OrganizerRequestRow[]>([]);
   const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
 
   // Solicitudes de organizador (la cola de pendientes se ordena por llegada)
   useEffect(() => {
@@ -96,41 +98,60 @@ export default function AdminDashboardPage() {
     .filter((r) => r.status === 'pending')
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
 
+  const refreshRequestsAndProfiles = async () => {
+    const [reqs, profs] = await Promise.all([
+      withRowType<OrganizerRequestRow[]>(
+        supabase.from('organizer_requests').select('*').order('created_at', { ascending: true })
+      ),
+      withRowType<Profile[]>(
+        supabase.from('profiles').select('*').order('email', { ascending: true })
+      ),
+    ]);
+    if (reqs.data) setOrganizerRequests(reqs.data);
+    if (profs.data) setProfiles(profs.data);
+  };
+
   const approveRequest = async (req: OrganizerRequestRow) => {
     setRequestsError(null);
-    const { error } = await rpcCall('approve_organizer_request', { request_id: req.id });
-    if (error) {
-      setRequestsError(`No se pudo aprobar: ${error.message}`);
-      return;
+    setApprovingId(req.id);
+    try {
+      const { error } = await rpcCall('approve_organizer_request', { request_id: req.id });
+      if (error) {
+        console.error('approve_organizer_request:', error);
+        setRequestsError(`No se pudo aprobar: ${error.message}`);
+        return;
+      }
+      await refreshRequestsAndProfiles();
+    } catch (err) {
+      console.error('approve_organizer_request (excepción):', err);
+      setRequestsError(`No se pudo aprobar: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setApprovingId(null);
     }
-    const now = new Date().toISOString();
-    setOrganizerRequests((prev) =>
-      prev.map((r) =>
-        r.id === req.id
-          ? { ...r, status: 'approved', reviewed_at: now, reviewed_by: profile?.id ?? null }
-          : r
-      )
-    );
-    setProfiles((prev) =>
-      prev.map((p) => (p.id === req.user_id ? { ...p, global_role: 'organizer' } : p))
-    );
   };
 
   const rejectRequest = async (req: OrganizerRequestRow) => {
     setRequestsError(null);
-    const now = new Date().toISOString();
-    const { error } = await updateRow(
-      'organizer_requests',
-      { status: 'rejected', reviewed_at: now, reviewed_by: profile?.id ?? null },
-      { id: req.id, status: 'pending' }
-    );
-    if (error) {
-      setRequestsError(`No se pudo rechazar: ${error.message}`);
-      return;
+    setRejectingId(req.id);
+    try {
+      const now = new Date().toISOString();
+      const { error } = await updateRow(
+        'organizer_requests',
+        { status: 'rejected', reviewed_at: now, reviewed_by: profile?.id ?? null },
+        { id: req.id, status: 'pending' }
+      );
+      if (error) {
+        console.error('reject organizer_request:', error);
+        setRequestsError(`No se pudo rechazar: ${error.message}`);
+        return;
+      }
+      await refreshRequestsAndProfiles();
+    } catch (err) {
+      console.error('reject organizer_request (excepción):', err);
+      setRequestsError(`No se pudo rechazar: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRejectingId(null);
     }
-    setOrganizerRequests((prev) =>
-      prev.map((r) => (r.id === req.id ? { ...r, status: 'rejected', reviewed_at: now } : r))
-    );
   };
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -339,16 +360,18 @@ export default function AdminDashboardPage() {
                     <button
                       type="button"
                       onClick={() => void approveRequest(req)}
-                      className="rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
+                      disabled={approvingId === req.id || rejectingId === req.id}
+                      className="rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600 disabled:opacity-60"
                     >
-                      Aprobar
+                      {approvingId === req.id ? 'Aprobando…' : 'Aprobar'}
                     </button>
                     <button
                       type="button"
                       onClick={() => void rejectRequest(req)}
-                      className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                      disabled={approvingId === req.id || rejectingId === req.id}
+                      className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800 disabled:opacity-60"
                     >
-                      Rechazar
+                      {rejectingId === req.id ? 'Rechazando…' : 'Rechazar'}
                     </button>
                   </div>
                 </article>
