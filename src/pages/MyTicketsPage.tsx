@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { withRowType } from '../lib/query-result';
+import { insertRow, withRowType } from '../lib/query-result';
 import { useAuth } from '../hooks/useAuth';
 import TicketCard from '../components/TicketCard';
 import type { TicketRecord } from '../types/database';
@@ -12,7 +12,7 @@ import type {
 } from '../types/api';
 
 export default function MyTicketsPage() {
-  const { user, signOut } = useAuth();
+  const { user, signOut, globalRole } = useAuth();
   const [searchParams] = useSearchParams();
 
   const [buyerEmail, setBuyerEmail] = useState('');
@@ -25,6 +25,11 @@ export default function MyTicketsPage() {
   // (?status=approved&external_reference=<order_id>&payment_id=...)
   const [auto, setAuto] = useState<null | 'loading' | 'done' | 'retry'>(null);
   const [autoIds, setAutoIds] = useState<{ orderId: string; paymentId: string } | null>(null);
+  // Solicitud "ser organizador" (rol attendee)
+  const [orgView, setOrgView] = useState<'loading' | 'none' | 'form' | 'pending'>('loading');
+  const [orgNote, setOrgNote] = useState('');
+  const [orgBusy, setOrgBusy] = useState(false);
+  const [orgMessage, setOrgMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   // Si el usuario vino con Google, precargar su email
   useEffect(() => {
@@ -71,6 +76,57 @@ export default function MyTicketsPage() {
     void runAutoRecovery(orderId, paymentId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  // Cargar mi solicitud de organizador (si la hay)
+  useEffect(() => {
+    if (!user) {
+      setOrgView('none');
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const { data } = await withRowType<Array<{ id: string; status: string }>>(
+        supabase
+          .from('organizer_requests')
+          .select('id, status, created_at')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(1)
+      );
+      if (cancelled) return;
+      if (data?.[0]?.status === 'pending') setOrgView('pending');
+      else setOrgView('none');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const submitOrganizerRequest = async () => {
+    if (!user) return;
+    setOrgBusy(true);
+    setOrgMessage(null);
+    try {
+      const { error } = await insertRow('organizer_requests', {
+        user_id: user.id,
+        status: 'pending',
+        note: orgNote.trim() || null,
+      });
+      if (error) {
+        if (error.code === '23505') {
+          setOrgView('pending');
+          setOrgMessage({ kind: 'error', text: 'Ya tenés una solicitud pendiente de aprobación.' });
+        } else {
+          setOrgMessage({ kind: 'error', text: `No se pudo enviar la solicitud. (${error.message})` });
+        }
+        return;
+      }
+      setOrgView('pending');
+      setOrgMessage({ kind: 'ok', text: '¡Solicitud enviada! Un administrador la va a revisar.' });
+    } finally {
+      setOrgBusy(false);
+    }
+  };
 
   // Si hay sesión con Google, mostrar también sus entradas vinculadas
   useEffect(() => {
@@ -289,6 +345,74 @@ export default function MyTicketsPage() {
                 <TicketCard key={ticket.ticket_id} ticket={ticket} />
               ))}
             </div>
+          )}
+        </section>
+      )}
+
+      {/* Solicitud para ser organizador (solo attendees) */}
+      {user && globalRole === 'attendee' && (
+        <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/80 p-5">
+          {orgView === 'loading' ? (
+            <p className="text-sm text-slate-400">Cargando…</p>
+          ) : orgView === 'pending' ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="rounded-full border border-amber-400/50 bg-amber-500/10 px-3 py-1 text-xs font-bold text-amber-300">
+                SOLICITUD PENDIENTE
+              </span>
+              <p className="text-sm text-slate-300">Solicitud pendiente de aprobación.</p>
+            </div>
+          ) : orgView === 'form' ? (
+            <div className="space-y-3">
+              <h2 className="text-lg font-bold text-slate-100">¿Querés organizar eventos?</h2>
+              <p className="text-sm text-slate-400">
+                Contanos quién sos: productora, evento o WhatsApp de contacto (opcional).
+              </p>
+              <textarea
+                value={orgNote}
+                onChange={(e) => setOrgNote(e.target.value)}
+                rows={3}
+                placeholder="Ej.: Productora Ritmo Sur — festival de bachata, WhatsApp de contacto"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={orgBusy}
+                  onClick={() => void submitOrganizerRequest()}
+                  className="rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600 disabled:opacity-60"
+                >
+                  {orgBusy ? 'Enviando…' : 'Enviar solicitud'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrgView('none')}
+                  className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100">¿Querés organizar eventos?</h2>
+                <p className="text-sm text-slate-400">
+                  Pedí permiso de organizador y un administrador lo revisa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOrgView('form')}
+                className="rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
+              >
+                Solicitar acceso
+              </button>
+            </div>
+          )}
+          {orgMessage && (
+            <p className={`text-sm ${orgMessage.kind === 'ok' ? 'text-cyan-300' : 'text-red-400'}`}>
+              {orgMessage.text}
+            </p>
           )}
         </section>
       )}

@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { updateRow, withRowType } from '../lib/query-result';
+import { rpcCall, updateRow, withRowType } from '../lib/query-result';
+import { useAuth } from '../hooks/useAuth';
 import type { EventRecord, EventStatus, Profile, UserGlobalRole } from '../types/database';
+
+interface OrganizerRequestRow {
+  id: string;
+  user_id: string;
+  status: 'pending' | 'approved' | 'rejected';
+  note: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  approval_seen_at: string | null;
+}
 
 const GLOBAL_ROLE_OPTIONS: ReadonlyArray<{ value: UserGlobalRole; label: string }> = [
   { value: 'attendee', label: 'Asistente' },
@@ -18,6 +30,25 @@ function formatEventDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleDateString('es-AR', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+/** Fecha/hora en zona horaria de Argentina: 27/12/2026 · 20:12 hs */
+function formatDateTime(iso: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('es-AR', {
+      timeZone: 'America/Argentina/Buenos_Aires',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(iso));
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+    return `${get('day')}/${get('month')}/${get('year')} · ${get('hour')}:${get('minute')} hs`;
+  } catch {
+    return iso;
+  }
 }
 
 function statusBadgeClass(status: EventStatus): string {
@@ -36,8 +67,71 @@ function statusBadgeClass(status: EventStatus): string {
 }
 
 export default function AdminDashboardPage() {
+  const { profile } = useAuth();
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [organizerRequests, setOrganizerRequests] = useState<OrganizerRequestRow[]>([]);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+
+  // Solicitudes de organizador (la cola de pendientes se ordena por llegada)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await withRowType<OrganizerRequestRow[]>(
+        supabase.from('organizer_requests').select('*').order('created_at', { ascending: true })
+      );
+      if (cancelled) return;
+      if (error) {
+        setRequestsError(error.message);
+        return;
+      }
+      setOrganizerRequests(data ?? []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const pendingRequests = organizerRequests
+    .filter((r) => r.status === 'pending')
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+  const approveRequest = async (req: OrganizerRequestRow) => {
+    setRequestsError(null);
+    const { error } = await rpcCall('approve_organizer_request', { request_id: req.id });
+    if (error) {
+      setRequestsError(`No se pudo aprobar: ${error.message}`);
+      return;
+    }
+    const now = new Date().toISOString();
+    setOrganizerRequests((prev) =>
+      prev.map((r) =>
+        r.id === req.id
+          ? { ...r, status: 'approved', reviewed_at: now, reviewed_by: profile?.id ?? null }
+          : r
+      )
+    );
+    setProfiles((prev) =>
+      prev.map((p) => (p.id === req.user_id ? { ...p, global_role: 'organizer' } : p))
+    );
+  };
+
+  const rejectRequest = async (req: OrganizerRequestRow) => {
+    setRequestsError(null);
+    const now = new Date().toISOString();
+    const { error } = await updateRow(
+      'organizer_requests',
+      { status: 'rejected', reviewed_at: now, reviewed_by: profile?.id ?? null },
+      { id: req.id, status: 'pending' }
+    );
+    if (error) {
+      setRequestsError(`No se pudo rechazar: ${error.message}`);
+      return;
+    }
+    setOrganizerRequests((prev) =>
+      prev.map((r) => (r.id === req.id ? { ...r, status: 'rejected', reviewed_at: now } : r))
+    );
+  };
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [eventSearch, setEventSearch] = useState('');
@@ -214,6 +308,54 @@ export default function AdminDashboardPage() {
         <p className="text-xs text-gray-500 mb-3">
           Cambiar un usuario a organizer le da acceso al panel de gestión.
         </p>
+        {requestsError && <p className="text-sm text-red-600 mb-3">{requestsError}</p>}
+        {pendingRequests.length > 0 && (
+          <div className="mb-5 space-y-3">
+            {pendingRequests.map((req) => {
+              const requester = profiles.find((p) => p.id === req.user_id);
+              return (
+                <article
+                  key={req.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-slate-900/80 p-4"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full border border-amber-400/50 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
+                        SOLICITUD PENDIENTE
+                      </span>
+                      <span className="truncate font-medium text-slate-100">
+                        {requester?.email ?? req.user_id.slice(0, 8)}
+                      </span>
+                    </div>
+                    {req.note && (
+                      <p className="mt-1 text-sm text-slate-300">“{req.note}”</p>
+                    )}
+                    <p className="mt-1 text-xs text-slate-500">
+                      Solicitado {formatDateTime(req.created_at)} · rol actual:{' '}
+                      {requester?.global_role ?? '—'}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void approveRequest(req)}
+                      className="rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
+                    >
+                      Aprobar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void rejectRequest(req)}
+                      className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                    >
+                      Rechazar
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
         <input
           type="search"
           value={profileSearch}

@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import { RoleGuard } from './components/RoleGuard';
 import { resolveBasename } from './lib/basename';
 import Navbar from './components/Navbar';
+import ApprovalBanner from './components/ApprovalBanner';
 import HomePage from './pages/HomePage';
 import EventDetailPage from './pages/EventDetailPage';
 import MyTicketsPage from './pages/MyTicketsPage';
@@ -32,6 +33,7 @@ export default function App() {
     <BrowserRouter basename={resolveBasename()}>
       <div className="min-h-screen bg-[#060913] text-slate-100">
         <Navbar />
+        <ApprovalBanner />
         <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<AuthPage />} />

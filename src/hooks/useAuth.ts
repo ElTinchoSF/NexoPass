@@ -43,6 +43,13 @@ export function useAuth() {
     }));
   }, []);
 
+  const refreshProfile = useCallback(async () => {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.user) {
+      await loadProfile(data.session.user.id);
+    }
+  }, [loadProfile]);
+
   useEffect(() => {
     let mounted = true;
 
@@ -63,6 +70,13 @@ export function useAuth() {
 
     initAuth();
 
+    // Al volver a la pestaña, refrescar el perfil: si un admin te acaba de
+    // aprobar como organizador, el rol no queda trabado en 'attendee'.
+    const onFocus = () => {
+      void refreshProfile();
+    };
+    window.addEventListener('focus', onFocus);
+
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!mounted) return;
       const user = session?.user ?? null;
@@ -79,9 +93,10 @@ export function useAuth() {
 
     return () => {
       mounted = false;
+      window.removeEventListener('focus', onFocus);
       authListener.subscription.unsubscribe();
     };
-  }, [loadProfile]);
+  }, [loadProfile, refreshProfile]);
 
   const signInWithGoogle = useCallback(async (redirectTo?: string) => {
     const { error } = await supabase.auth.signInWithOAuth({
@@ -112,5 +127,6 @@ export function useAuth() {
     loading: state.loading,
     signInWithGoogle,
     signOut,
+    refreshProfile,
   };
 }

@@ -57,3 +57,20 @@ export async function updateRow<T = Record<string, unknown>>(
   const result = await chain;
   return { data: result.data as T | null, error: result.error };
 }
+
+/**
+ * Llamada a una RPC con el esquema degradado de este repo (Database sin
+ * `Functions` hace que los argumentos de `supabase.rpc` tipen `undefined`).
+ * El cast se hace una sola vez acá, documentado, en lugar de en cada página.
+ */
+export async function rpcCall<T = unknown>(
+  fn: string,
+  args: Record<string, unknown>
+): Promise<WriteResult<T>> {
+  const rpc = supabase.rpc as unknown as (
+    f: string,
+    a: Record<string, unknown>
+  ) => PromiseLike<{ data: unknown; error: PostgrestError | null }>;
+  const result = await rpc(fn, args);
+  return { data: result.data as T | null, error: result.error };
+}
