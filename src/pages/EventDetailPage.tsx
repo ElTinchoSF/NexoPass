@@ -168,11 +168,12 @@ export default function EventDetailPage() {
           try {
             const body = (await ctx.json()) as {
               error?: string;
+              detail?: string;
               mp_detail?: string;
               message?: string;
               details?: string;
             };
-            detail = body.mp_detail ?? body.error ?? body.message ?? body.details ?? detail;
+            detail = body.mp_detail ?? body.detail ?? body.error ?? body.message ?? body.details ?? detail;
           } catch {
             /* respuesta no JSON: nos quedamos con error.message */
           }
@@ -180,8 +181,11 @@ export default function EventDetailPage() {
         throw new Error(detail);
       }
 
+      // Modo sandbox para pruebas (VITE_MP_SANDBOX=1 o entorno dev);
+      // sin el flag se usa init_point = checkout de producción.
+      const wantSandbox = import.meta.env.DEV || import.meta.env.VITE_MP_SANDBOX === '1';
       const target: string | undefined =
-        import.meta.env.DEV && data?.sandbox_init_point ? data.sandbox_init_point : data?.init_point;
+        wantSandbox && data?.sandbox_init_point ? data.sandbox_init_point : data?.init_point;
       if (!target) {
         throw new Error('No se recibió el enlace de pago.');
       }
