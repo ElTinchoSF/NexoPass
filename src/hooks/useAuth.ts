@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
+import { absoluteUrl } from '../lib/basename';
 import type { Database } from '../types/database';
 
 export type Profile = Database['public']['Tables']['profiles']['Row'];
@@ -80,9 +81,9 @@ export function useAuth() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        // Destino por defecto: /mis-entradas (compatibilidad con las pantallas
-        // existentes). AuthPage y Navbar pueden pasar su propio destino.
-        redirectTo: `${window.location.origin}${redirectTo ?? '/mis-entradas'}`,
+        // URL absoluta respetando el base path del sitio (con base './' el
+        // origin solo no incluye /NexoPass y el redirectTo quedaba cortado).
+        redirectTo: absoluteUrl(redirectTo ?? '/mis-entradas'),
       },
     });
     if (error) {
