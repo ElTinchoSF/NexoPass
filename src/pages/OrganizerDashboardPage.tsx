@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { QrCode } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { insertRow, updateRow, withRowType } from '../lib/query-result';
 import { useAuth } from '../hooks/useAuth';
@@ -1090,25 +1092,36 @@ export default function OrganizerDashboardPage() {
             {visibleEvents.map((event) => {
               const isSelected = selectedEvent?.id === event.id;
               return (
-                <button
+                <div
                   key={event.id}
-                  type="button"
-                  onClick={() => handleSelectEvent(event)}
-                  className={`text-left border rounded-xl p-4 bg-white transition-colors ${
+                  className={`border rounded-xl p-4 bg-white transition-colors ${
                     isSelected ? 'border-indigo-500 ring-2 ring-indigo-200' : 'border-gray-200'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2 mb-1">
-                    <h3 className="text-base font-bold text-gray-800">{event.title}</h3>
-                    <span
-                      className={`text-xs font-semibold px-2 py-1 rounded uppercase ${eventStatusBadge(event.status)}`}
-                    >
-                      {event.status}
-                    </span>
-                  </div>
-                  <p className="text-sm text-gray-500">{formatDate(event.starts_at)}</p>
-                  <p className="text-sm text-gray-500">{event.venue_name}</p>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectEvent(event)}
+                    className="w-full text-left"
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-1">
+                      <h3 className="text-base font-bold text-gray-800">{event.title}</h3>
+                      <span
+                        className={`text-xs font-semibold px-2 py-1 rounded uppercase ${eventStatusBadge(event.status)}`}
+                      >
+                        {event.status}
+                      </span>
+                    </div>
+                    <p className="text-sm text-gray-500">{formatDate(event.starts_at)}</p>
+                    <p className="text-sm text-gray-500">{event.venue_name}</p>
+                  </button>
+                  <Link
+                    to={`/puerta/${event.id}`}
+                    className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-3 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
+                  >
+                    <QrCode size={16} />
+                    Puerta / Escáner
+                  </Link>
+                </div>
               );
             })}
           </div>
@@ -1128,13 +1141,22 @@ export default function OrganizerDashboardPage() {
                 Capacidad total: {selectedEvent.total_capacity} · Estado: {selectedEvent.status}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => openEditEvent(selectedEvent)}
-              className="px-4 py-2 border border-gray-300 rounded-lg font-medium text-gray-700"
-            >
-              Editar evento
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                to={`/puerta/${selectedEvent.id}`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 py-2 font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
+              >
+                <QrCode size={16} />
+                Puerta / Escáner
+              </Link>
+              <button
+                type="button"
+                onClick={() => openEditEvent(selectedEvent)}
+                className="px-4 py-2 border border-gray-300 rounded-lg font-medium text-gray-700"
+              >
+                Editar evento
+              </button>
+            </div>
           </div>
 
           {/* Tabs */}
