@@ -75,9 +75,9 @@ export default function AuthPage() {
         <img
           src={`${import.meta.env.BASE_URL}nexopass-icon.png`}
           alt="NexoPass"
-          width={48}
-          height={48}
-          className="mx-auto mb-3 h-12 w-12"
+          width={96}
+          height={96}
+          className="mx-auto mb-3 h-24 w-24"
         />
         <h1 className="text-2xl font-bold text-gray-800">
           {mode === 'login' ? 'Iniciar sesión en NexoPass' : 'Crear tu cuenta NexoPass'}
