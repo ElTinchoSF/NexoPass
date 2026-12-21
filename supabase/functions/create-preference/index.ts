@@ -162,7 +162,7 @@ Deno.serve(async (req) => {
         order_id: order.id,
         event_id: body.event_id,
         tier_id: item.tier_id,
-        holder_name: holderName.trim(),
+        holder_full_name: holderName.trim(),
         qr_token: qr_token,
         qr_signature: qr_signature,
         category: 'paid',

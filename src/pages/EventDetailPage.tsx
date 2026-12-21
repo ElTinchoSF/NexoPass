@@ -160,7 +160,19 @@ export default function EventDetailPage() {
       });
 
       if (error) {
-        throw new Error(error.message);
+        // Leer el JSON real de error.context (la Edge Function) para mostrar
+        // el detalle en pantalla en vez del mensaje genérico del SDK.
+        let detail = error.message;
+        const ctx = (error as { context?: Response }).context;
+        if (ctx && typeof ctx.json === 'function') {
+          try {
+            const body = (await ctx.json()) as { error?: string; message?: string; details?: string };
+            detail = body.error ?? body.message ?? body.details ?? detail;
+          } catch {
+            /* respuesta no JSON: nos quedamos con error.message */
+          }
+        }
+        throw new Error(detail);
       }
 
       const target: string | undefined =
