@@ -292,7 +292,20 @@ export default function GateScannerPage() {
   // Validación local-first contra el snapshot de IndexedDB
   const handleScan = useCallback(
     async (rawToken: string) => {
-      const qrToken = rawToken.trim();
+      // Los QR de TicketCard codifican JSON {"t":"<qr_token>","s":"<firma>"} y el
+      // snapshot/indexa por qr_token crudo. Si el valor viene en JSON, extraemos
+      // "t"; también acepta el token crudo (input manual y búsqueda por nombre).
+      let qrToken = rawToken.trim();
+      if (qrToken.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(qrToken) as { t?: unknown };
+          if (typeof parsed.t === 'string' && parsed.t.trim()) {
+            qrToken = parsed.t.trim();
+          }
+        } catch {
+          /* no era JSON válido: se usa tal cual */
+        }
+      }
       if (!qrToken) return;
 
       const last = lastScanRef.current;
