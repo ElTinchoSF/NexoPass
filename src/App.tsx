@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import { RoleGuard } from './components/RoleGuard';
 import Navbar from './components/Navbar';
 import HomePage from './pages/HomePage';
@@ -33,6 +33,22 @@ function resolveBasename(): string {
   return `/${firstSegment}`;
 }
 
+function NotFound() {
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-20 text-center">
+      <p className="text-6xl font-black text-indigo-400">404</p>
+      <h1 className="mt-3 text-2xl font-bold text-white">Página no encontrada</h1>
+      <p className="mt-2 text-slate-400">La ruta que buscás no existe o fue movida.</p>
+      <Link
+        to="/"
+        className="mt-6 inline-block rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-6 py-3 font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
+      >
+        Volver al inicio
+      </Link>
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <BrowserRouter basename={resolveBasename()}>
@@ -60,6 +76,7 @@ export default function App() {
           }
         />
         <Route path="/puerta/:eventId" element={<GateScannerPage />} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
       </div>
     </BrowserRouter>
