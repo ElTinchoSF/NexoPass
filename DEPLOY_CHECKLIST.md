@@ -23,9 +23,12 @@ Aplicar **en este orden** (nunca al revés; `0002`-`0004` son idempotentes):
 6. `supabase/migrations/0006_fix_is_admin_after_role_rename.sql` — `is_admin`
    reconstruida con `global_role` (el rename no reescribe cuerpos de funciones;
    sin esto el RLS administrativo fallaba con `column "role" does not exist`).
+7. `supabase/migrations/0007_align_tickets_status_visibility.sql` —
+   `tickets.is_status_public → show_status_to_attendee` (alta de invitados y
+   cambio de estado del panel).
 
 ```bash
-supabase db push --remote   # aplica 0001 → 0006 en orden
+supabase db push --remote   # aplica 0001 → 0007 en orden
 ```
 
 ## 2. Secrets de Supabase Edge Functions
@@ -134,6 +137,9 @@ supabase db push --remote   # aplica 0001 → 0002 → 0003 → 0004 → 0005 en
    show_status_to_attendee` y `tickets.holder_name → holder_full_name`.
 6. `supabase/migrations/0006_fix_is_admin_after_role_rename.sql` — `is_admin`
    reconstruida con `global_role` (requisito del RLS administrativo).
+7. `supabase/migrations/0007_align_tickets_status_visibility.sql` —
+   `tickets.is_status_public → show_status_to_attendee` (alta de invitados y
+   cambio de estado del panel de organizador).
 
 ### 6.3 Promover tu usuario a `admin`
 

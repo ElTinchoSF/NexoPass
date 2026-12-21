@@ -623,7 +623,9 @@ export default function OrganizerDashboardPage() {
     try {
       const { error } = await insertRow('tickets', row);
       if (error) {
-        setGuestError('No se pudo dar de alta el invitado.');
+        // Detalle real de Postgres en consola + en pantalla (no incluye secretos)
+        console.error('Alta de invitado:', error);
+        setGuestError(`No se pudo dar de alta el invitado. (${error.message})`);
         return;
       }
       setGuestForm(emptyGuestForm);
