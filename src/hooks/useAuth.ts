@@ -49,9 +49,14 @@ export function useAuth() {
     const initAuth = async () => {
       const { data } = await supabase.auth.getSession();
       if (mounted) {
-        setState((prev) => ({ ...prev, user: data.session?.user ?? null, loading: false }));
         if (data.session?.user) {
+          // No se apaga loading acá: loadProfile lo resuelve recién con el
+          // perfil (y globalRole) cargados. Si se apagara antes, RoleGuard
+          // vería user sin globalRole y redirigía al home en el primer render.
+          setState((prev) => ({ ...prev, user: data.session?.user ?? null }));
           await loadProfile(data.session.user.id);
+        } else {
+          setState((prev) => ({ ...prev, user: null, loading: false }));
         }
       }
     };
@@ -61,13 +66,14 @@ export function useAuth() {
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!mounted) return;
       const user = session?.user ?? null;
-      setState((prev) => ({ ...prev, user, loading: false }));
-      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'SIGNED_OUT') {
-        if (user) {
+      if (user) {
+        // loading no se toca: lo resuelve loadProfile (ver initAuth)
+        setState((prev) => ({ ...prev, user }));
+        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'SIGNED_OUT') {
           await loadProfile(user.id);
-        } else {
-          setState((prev) => ({ ...prev, profile: null, globalRole: null, loading: false }));
         }
+      } else {
+        setState((prev) => ({ ...prev, profile: null, globalRole: null, loading: false }));
       }
     });
 
