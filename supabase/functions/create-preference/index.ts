@@ -156,18 +156,24 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: 'Missing QR_SIGNING_SECRET' }, 500);
   }
 
-  // Agrupar entradas por tanda para firmar consistentemente
+  // Un qr_token POR ENTRADA (constraint tickets_qr_token_key): el payload
+  // orden+tanda+titular es único porque los titulares son únicos en la orden
+  // (validado arriba). Antes se generaba uno solo por tanda y fallaba con ≥2.
   const ticketRows: any[] = [];
   for (const item of body.items) {
-    const { qr_token, qr_signature } = generateQrToken(body.event_id, item.holder_names.join('|'), qrSecret);
     for (const holderName of item.holder_names) {
+      const { qr_token, qr_signature } = generateQrToken(
+        body.event_id,
+        `${order.id}|${item.tier_id}|${holderName.trim()}`,
+        qrSecret
+      );
       ticketRows.push({
         order_id: order.id,
         event_id: body.event_id,
         tier_id: item.tier_id,
         holder_full_name: holderName.trim(),
-        qr_token: qr_token,
-        qr_signature: qr_signature,
+        qr_token,
+        qr_signature,
         category: 'paid',
         status: 'pending',
       });
@@ -189,6 +195,11 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: 'Missing MP_ACCESS_TOKEN' }, 500);
   }
 
+  // SITE_URL puede traer barra final (…/NexoPass/); sin normalizar, los
+  // back_urls quedaban con doble barra (…/NexoPass//mis-entradas) y React
+  // Router no matcheaba la ruta (pantalla en blanco).
+  const siteUrl = (Deno.env.get('SITE_URL') ?? '').replace(/\/+$/, '');
+
   const mpPayload = {
     items: body.items.map((item) => {
       const tier = tiers.find((t) => t.id === item.tier_id)!;
@@ -201,9 +212,9 @@ Deno.serve(async (req) => {
     }),
     external_reference: order.id,
     back_urls: {
-      success: `${Deno.env.get('SITE_URL')}/mis-entradas`,
-      failure: `${Deno.env.get('SITE_URL')}/mis-entradas?error=1`,
-      pending: `${Deno.env.get('SITE_URL')}/mis-entradas?pending=1`,
+      success: `${siteUrl}/mis-entradas`,
+      failure: `${siteUrl}/mis-entradas?error=1`,
+      pending: `${siteUrl}/mis-entradas?pending=1`,
     },
     notification_url: Deno.env.get('MP_WEBHOOK_URL'),
   };
