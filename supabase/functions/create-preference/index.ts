@@ -144,7 +144,10 @@ Deno.serve(async (req) => {
 
   if (orderError || !order) {
     console.error('order insert error:', orderError);
-    return jsonResponse({ error: 'Failed to create order' }, 500);
+    return jsonResponse(
+      { error: 'Failed to create order', detail: orderError?.message, code: orderError?.code },
+      500
+    );
   }
 
   // 5. Create tickets (pending) with signed QR tokens
@@ -174,7 +177,10 @@ Deno.serve(async (req) => {
   const { error: ticketsError } = await supabase.from('tickets').insert(ticketRows);
   if (ticketsError) {
     console.error('tickets insert error:', ticketsError);
-    return jsonResponse({ error: 'Failed to create tickets' }, 500);
+    return jsonResponse(
+      { error: 'Failed to create tickets', detail: ticketsError.message, code: ticketsError.code },
+      500
+    );
   }
 
   // 6. Create Mercado Pago preference (Checkout Pro)
