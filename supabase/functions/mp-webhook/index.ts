@@ -12,12 +12,38 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: 'Method not allowed' }, 405);
   }
 
-  // Parse webhook payload
+  // Parse webhook payload: acepta JSON (webhooks modernos) y también
+  // x-www-form-urlencoded / query string (IPN clásico de MP:
+  // topic=payment&id=…&external_reference=…). Antes solo se parseaba JSON y
+  // una notificación IPN clásica quedaba como "Invalid JSON" en silencio.
   let payload: any;
-  try {
-    payload = await req.json();
-  } catch {
-    return jsonResponse({ error: 'Invalid JSON' }, 200); // MP retries on non-200; keep 200
+  const contentType = req.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) {
+    try {
+      payload = await req.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON' }, 200); // MP retries on non-200; keep 200
+    }
+  } else {
+    const text = await req.text();
+    const params = new URLSearchParams(text);
+    const search = new URL(req.url).searchParams;
+    const get = (k: string) => params.get(k) ?? search.get(k) ?? undefined;
+    const dataId = get('data.id') ?? get('id') ?? get('data_id');
+    payload = {
+      topic: get('topic'),
+      type: get('type'),
+      data: dataId ? { id: dataId } : undefined,
+      external_reference: get('external_reference'),
+    };
+    // Fallback: a veces el body es JSON con otro content-type
+    if (!payload.topic && !payload.type && text.trim().startsWith('{')) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        /* se queda con lo parseado de arriba */
+      }
+    }
   }
 
   // Validate webhook source (optional but recommended)
