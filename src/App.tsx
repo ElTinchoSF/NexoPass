@@ -3,6 +3,7 @@ import { RoleGuard } from './components/RoleGuard';
 import { resolveBasename } from './lib/basename';
 import Navbar from './components/Navbar';
 import ApprovalBanner from './components/ApprovalBanner';
+import OrganizerDeniedView from './components/OrganizerDeniedView';
 import HomePage from './pages/HomePage';
 import EventDetailPage from './pages/EventDetailPage';
 import MyTicketsPage from './pages/MyTicketsPage';
@@ -50,7 +51,10 @@ export default function App() {
         <Route
           path="/organizador"
           element={
-            <RoleGuard allowedRoles={['admin', 'organizer']}>
+            <RoleGuard
+              allowedRoles={['admin', 'organizer']}
+              deniedElement={<OrganizerDeniedView />}
+            >
               <OrganizerDashboardPage />
             </RoleGuard>
           }

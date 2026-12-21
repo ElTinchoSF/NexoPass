@@ -7,9 +7,11 @@ type UserGlobalRole = Database['public']['Tables']['profiles']['Row']['global_ro
 interface RoleGuardProps {
   allowedRoles: UserGlobalRole[];
   children: React.ReactNode;
+  /** Qué mostrar si hay sesión pero no el rol (default: redirect a /). */
+  deniedElement?: React.ReactNode;
 }
 
-export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
+export function RoleGuard({ allowedRoles, children, deniedElement }: RoleGuardProps) {
   const { user, globalRole, loading } = useAuth();
   const location = useLocation();
 
@@ -25,6 +27,9 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
   }
 
   if (!allowedRoles.includes(globalRole as UserGlobalRole)) {
+    // Con sesión pero sin el rol: si la ruta define una vista explicativa se
+    // muestra (los children siguen bloqueados); si no, redirect a /.
+    if (deniedElement) return <>{deniedElement}</>;
     return <Navigate to="/" replace />;
   }
 
