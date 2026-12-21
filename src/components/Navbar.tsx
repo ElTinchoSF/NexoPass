@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { Menu, X, LogOut, User } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
+import { supabase } from '../lib/supabase';
+import { withRowType } from '../lib/query-result';
 
 const ROLE_LABEL: Record<string, string> = {
   admin: 'Administrador',
@@ -47,6 +49,33 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
 export default function Navbar() {
   const { user, globalRole, signInWithGoogle, signOut } = useAuth();
   const [open, setOpen] = useState(false);
+  // Link "Puerta": solo para quien tiene permiso de escaneo (admin/organizador
+  // o fila en event_staff como co_organizer/collaborator)
+  const [canOpenGate, setCanOpenGate] = useState(false);
+
+  useEffect(() => {
+    if (!user) {
+      setCanOpenGate(false);
+      return;
+    }
+    if (globalRole === 'admin' || globalRole === 'organizer') {
+      setCanOpenGate(true);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const { data } = await withRowType<Array<{ staff_role: string }>>(
+        supabase.from('event_staff').select('staff_role').eq('user_id', user.id)
+      );
+      if (cancelled) return;
+      setCanOpenGate(
+        (data ?? []).some((r) => r.staff_role === 'co_organizer' || r.staff_role === 'collaborator')
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, globalRole]);
 
   const navItems = (
     <>
@@ -59,6 +88,11 @@ export default function Navbar() {
       <NavLink to="/organizador" className={linkClass} onClick={() => setOpen(false)}>
         Soy Organizador
       </NavLink>
+      {canOpenGate && (
+        <NavLink to="/puerta" className={linkClass} onClick={() => setOpen(false)}>
+          Puerta
+        </NavLink>
+      )}
       {globalRole === 'admin' && (
         <NavLink to="/admin" className={linkClass} onClick={() => setOpen(false)}>
           Admin

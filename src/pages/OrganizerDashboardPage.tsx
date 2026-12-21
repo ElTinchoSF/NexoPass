@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { QrCode } from 'lucide-react';
+import { Check, Copy, QrCode } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { absoluteUrl } from '../lib/basename';
 import { insertRow, updateRow, withRowType } from '../lib/query-result';
 import { useAuth } from '../hooks/useAuth';
 import TicketCard from '../components/TicketCard';
@@ -170,6 +171,7 @@ export default function OrganizerDashboardPage() {
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<EventRecord | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>('tandas');
 
   // S2 — formulario crear/editar evento
@@ -370,6 +372,15 @@ export default function OrganizerDashboardPage() {
   // ---------------------------------------------------------------------------
   // S2 — crear / editar evento
   // ---------------------------------------------------------------------------
+  const copyScanLink = async (eventId: string) => {
+    try {
+      await navigator.clipboard.writeText(absoluteUrl(`/puerta/${eventId}`));
+      setCopiedId(eventId);
+      window.setTimeout(() => setCopiedId(null), 2000);
+    } catch (err) {
+      console.error('No se pudo copiar el link de escáner:', err);
+    }
+  };
 
   const openCreateEvent = () => {
     setEditingEvent(null);
@@ -1116,13 +1127,28 @@ export default function OrganizerDashboardPage() {
                     <p className="text-sm text-gray-500">{formatDate(event.starts_at)}</p>
                     <p className="text-sm text-gray-500">{event.venue_name}</p>
                   </button>
-                  <Link
-                    to={`/puerta/${event.id}`}
-                    className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-3 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
-                  >
-                    <QrCode size={16} />
-                    Puerta / Escáner
-                  </Link>
+                  <div className="mt-3 flex gap-2">
+                    <Link
+                      to={`/puerta/${event.id}`}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-3 py-2 text-sm font-semibold text-white transition-colors hover:from-indigo-600 hover:to-cyan-600"
+                    >
+                      <QrCode size={16} />
+                      Puerta / Escáner
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => void copyScanLink(event.id)}
+                      title="Copiar link de escáner"
+                      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                    >
+                      {copiedId === event.id ? (
+                        <Check size={16} className="text-cyan-400" />
+                      ) : (
+                        <Copy size={16} />
+                      )}
+                      {copiedId === event.id ? '¡Copiado!' : 'Copiar'}
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -1151,6 +1177,18 @@ export default function OrganizerDashboardPage() {
                 <QrCode size={16} />
                 Puerta / Escáner
               </Link>
+              <button
+                type="button"
+                onClick={() => void copyScanLink(selectedEvent.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800"
+              >
+                {copiedId === selectedEvent.id ? (
+                  <Check size={16} className="text-cyan-400" />
+                ) : (
+                  <Copy size={16} />
+                )}
+                {copiedId === selectedEvent.id ? '¡Copiado!' : 'Copiar link'}
+              </button>
               <button
                 type="button"
                 onClick={() => openEditEvent(selectedEvent)}

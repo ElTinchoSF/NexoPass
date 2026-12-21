@@ -8,6 +8,7 @@ import MyTicketsPage from './pages/MyTicketsPage';
 import AdminDashboardPage from './pages/AdminDashboardPage';
 import OrganizerDashboardPage from './pages/OrganizerDashboardPage';
 import GateScannerPage from './pages/GateScannerPage';
+import GateScannerListPage from './pages/GateScannerListPage';
 import AuthPage from './pages/AuthPage';
 
 function NotFound() {
@@ -52,6 +53,7 @@ export default function App() {
             </RoleGuard>
           }
         />
+        <Route path="/puerta" element={<GateScannerListPage />} />
         <Route path="/puerta/:eventId" element={<GateScannerPage />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
