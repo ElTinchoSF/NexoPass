@@ -52,21 +52,21 @@ export interface EventRecord {
   updated_at: string;
 }
 
+/** Alineado 1:1 con `public.ticket_tiers` (`supabase/migrations/0001_initial_schema.sql` + `0009`). */
 export interface TicketTier {
   id: string;
   event_id: string;
   name: string;
-  description: string | null;
   price: number;
   quota: number;
   sold_count: number;
   reserved_count: number;
-  sale_starts_at: string | null;
-  sale_ends_at: string | null;
+  starts_at: string | null;
+  ends_at: string | null;
   is_active: boolean;
+  sector: string;
   sort_order: number;
-  created_at: string;
-  updated_at: string;
+  auto_advance: boolean;
 }
 
 export interface OrderRecord {
