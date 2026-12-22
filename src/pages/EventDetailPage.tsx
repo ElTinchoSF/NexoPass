@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { withRowType } from '../lib/query-result';
+import {
+  computeTierStatuses,
+  formatTierDateRange,
+  groupTiersBySector,
+  type TierStatus,
+} from '../lib/tier-status';
 import type { EventRecord, TicketTier } from '../types/database';
 import type { CreatePreferenceItem, CreatePreferenceRequest } from '../types/api';
 import { useAuth } from '../hooks/useAuth';
@@ -19,6 +25,24 @@ function formatDate(iso: string): string {
     return iso;
   }
 }
+
+/** Chip de estado efectivo para las tarjetas públicas (tema oscuro). */
+const TIER_PUBLIC_CHIP: Record<TierStatus, string> = {
+  upcoming: 'border-slate-600 bg-slate-800 text-slate-300',
+  active: 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200',
+  active_by_sellout: 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200',
+  sold_out: 'border-red-400/60 bg-red-500/20 text-red-200',
+  finalized: 'border-amber-400/50 bg-amber-500/15 text-amber-200',
+};
+
+/** Contenedor de la tarjeta de tanda según su estado efectivo. */
+const TIER_PUBLIC_CARD: Record<TierStatus, string> = {
+  upcoming: 'border-slate-800 bg-slate-900/50 opacity-60',
+  active: 'border-indigo-500/50 bg-slate-900 shadow-lg shadow-indigo-500/10',
+  active_by_sellout: 'border-cyan-500/50 bg-slate-900 shadow-lg shadow-cyan-500/10',
+  sold_out: 'border-red-500/40 bg-slate-900/70 opacity-60',
+  finalized: 'border-slate-800 bg-slate-900/50 opacity-60',
+};
 
 export default function EventDetailPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -40,6 +64,16 @@ export default function EventDetailPage() {
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Reloj para el estado efectivo de las tanda (ventana de fechas / cierre)
+  const [tierNow, setTierNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setTierNow(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Misma regla de activación en cadena que aplica `create-preference` (S2).
+  const tierStatuses = computeTierStatuses(tiers, tierNow);
 
   // Cargar evento y sus tandas activas
   useEffect(() => {
@@ -116,6 +150,17 @@ export default function EventDetailPage() {
     for (const tier of tiers) {
       const qty = quantities[tier.id] ?? 0;
       if (qty <= 0) continue;
+      const view = tierStatuses.get(tier.id);
+      if (!view?.selectable) {
+        setFormError(`La tanda "${tier.name}" no está disponible para la venta.`);
+        return;
+      }
+      if (availableFor(tier) < qty) {
+        setFormError(
+          `La tanda "${tier.name}" no tiene stock suficiente para ${qty} entrada(s).`
+        );
+        return;
+      }
       const names = (holderNames[tier.id] ?? []).slice(0, qty).map((n) => n.trim());
       if (names.length !== qty || names.some((n) => n.length === 0)) {
         setFormError('Cada entrada necesita el nombre completo del asistente.');
@@ -226,69 +271,112 @@ export default function EventDetailPage() {
         {event.description && <p className="text-gray-700 mt-3">{event.description}</p>}
       </header>
 
-      {/* Tandas con stock real disponible */}
+      {/* Tandas agrupadas por Sector / Categoría */}
       <section>
         <h2 className="text-lg font-semibold text-gray-800 mb-3">Tandas disponibles</h2>
         {tiers.length === 0 ? (
           <p className="text-sm text-gray-500">No hay tandas activas en este momento.</p>
         ) : (
-          <div className="space-y-3">
-            {tiers.map((tier) => {
-              const available = availableFor(tier);
-              const selected = quantities[tier.id] ?? 0;
-              return (
-                <div key={tier.id} className="border border-gray-200 rounded-xl p-4 bg-white">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="font-semibold text-gray-800">{tier.name}</h3>
-                      <p className="text-sm text-gray-500">
-                        ${Number(tier.price).toFixed(2)} · Disponibles: {available}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <label className="text-sm text-gray-600" htmlFor={`qty-${tier.id}`}>
-                        Cant.
-                      </label>
-                      <select
-                        id={`qty-${tier.id}`}
-                        value={selected}
-                        disabled={available === 0}
-                        onChange={(e) => changeQuantity(tier.id, Number(e.target.value))}
-                        className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm"
-                      >
-                        {Array.from({ length: Math.min(available, 10) + 1 }, (_, i) => i).map((n) => (
-                          <option key={n} value={n}>
-                            {n}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  {available === 0 && (
-                    <p className="text-xs text-red-600 mt-2">Sin stock disponible</p>
-                  )}
-
-                  {/* Un input obligatorio por entrada seleccionada */}
-                  {selected > 0 && (
-                    <div className="mt-3 space-y-2">
-                      <p className="text-xs font-medium text-gray-600 uppercase">
-                        Nombre completo del asistente (1 por entrada)
-                      </p>
-                      {(holderNames[tier.id] ?? []).map((name, idx) => (
-                        <input
-                          key={idx}
-                          type="text"
-                          value={name}
-                          placeholder={`Asistente ${idx + 1}`}
-                          onChange={(e) => changeHolderName(tier.id, idx, e.target.value)}
-                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                        />
-                      ))}
-                    </div>
-                  )}
+          <div className="space-y-6">
+            {groupTiersBySector(tiers).map((group) => (
+              <div key={group.sector} className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-cyan-600">
+                    Sector / Categoría
+                  </span>
+                  <span className="rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-sm font-semibold text-indigo-700">
+                    {group.sector}
+                  </span>
                 </div>
-              );
-            })}
+                {group.tiers.map((tier) => {
+                  const view = tierStatuses.get(tier.id);
+                  const statusKey = view?.status ?? 'upcoming';
+                  const available = availableFor(tier);
+                  const selected = quantities[tier.id] ?? 0;
+                  const canBuy = (view?.selectable ?? false) && available > 0;
+                  const dateRange = formatTierDateRange(tier);
+                  return (
+                    <div
+                      key={tier.id}
+                      className={`relative overflow-hidden rounded-xl border p-4 transition ${TIER_PUBLIC_CARD[statusKey]}`}
+                    >
+                      {statusKey === 'sold_out' && (
+                        <span className="pointer-events-none absolute right-3 top-3 rotate-6 rounded border-2 border-red-500/70 bg-red-500/15 px-3 py-1 text-xs font-black uppercase tracking-widest text-red-300">
+                          SOLD OUT
+                        </span>
+                      )}
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-semibold text-slate-100">{tier.name}</h3>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider ${TIER_PUBLIC_CHIP[statusKey]}`}
+                            >
+                              {view?.label ?? 'Próximamente'}
+                            </span>
+                          </div>
+                          <p className="text-sm text-slate-400 mt-1">
+                            ${Number(tier.price).toFixed(2)} · Disponibles: {available}
+                          </p>
+                          {dateRange && <p className="text-xs text-slate-500 mt-1">{dateRange}</p>}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className="text-sm text-slate-400" htmlFor={`qty-${tier.id}`}>
+                            Cant.
+                          </label>
+                          <select
+                            id={`qty-${tier.id}`}
+                            value={selected}
+                            disabled={!canBuy}
+                            onChange={(e) => changeQuantity(tier.id, Number(e.target.value))}
+                            className="border border-slate-700 bg-slate-900 rounded-lg px-2 py-1.5 text-sm text-slate-200 disabled:opacity-50"
+                          >
+                            {Array.from({ length: Math.min(available, 10) + 1 }, (_, i) => i).map(
+                              (n) => (
+                                <option key={n} value={n}>
+                                  {n}
+                                </option>
+                              )
+                            )}
+                          </select>
+                        </div>
+                      </div>
+                      {!view?.selectable && (
+                        <p className="text-xs mt-2 text-slate-500">
+                          {statusKey === 'sold_out'
+                            ? 'Esta tanda está agotada.'
+                            : statusKey === 'finalized'
+                              ? 'La venta de esta tanda finalizó.'
+                              : 'Esta tanda todavía no está disponible.'}
+                        </p>
+                      )}
+                      {view?.selectable && available === 0 && (
+                        <p className="text-xs text-red-400 mt-2">Sin stock disponible</p>
+                      )}
+
+                      {/* Un input obligatorio por entrada seleccionada */}
+                      {selected > 0 && (
+                        <div className="mt-3 space-y-2">
+                          <p className="text-xs font-medium text-slate-400 uppercase">
+                            Nombre completo del asistente (1 por entrada)
+                          </p>
+                          {(holderNames[tier.id] ?? []).map((name, idx) => (
+                            <input
+                              key={idx}
+                              type="text"
+                              value={name}
+                              placeholder={`Asistente ${idx + 1}`}
+                              onChange={(e) => changeHolderName(tier.id, idx, e.target.value)}
+                              className="w-full border border-slate-700 bg-slate-900 rounded-lg px-3 py-2 text-sm text-slate-200 placeholder:text-slate-500"
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         )}
       </section>

@@ -4,6 +4,12 @@ import { Check, Copy, QrCode } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { absoluteUrl } from '../lib/basename';
 import { insertRow, updateRow, withRowType } from '../lib/query-result';
+import {
+  computeTierStatuses,
+  formatTierDateRange,
+  groupTiersBySector,
+  type TierStatus,
+} from '../lib/tier-status';
 import { useAuth } from '../hooks/useAuth';
 import TicketCard from '../components/TicketCard';
 import type {
@@ -51,9 +57,17 @@ interface EventFormState {
 
 interface TierFormState {
   name: string;
+  /** Sector / Categoría visual (ej. General, VIP). */
+  sector: string;
   price: string;
   quota: string;
   sort_order: string;
+  /** `datetime-local`; vacío = sin inicio de venta (`starts_at` null). */
+  starts_at: string;
+  /** `datetime-local`; vacío = sin cierre de venta (`ends_at` null). */
+  ends_at: string;
+  /** Habilitación anticipada cuando la tanda previa del sector se agota o cierra. */
+  auto_advance: boolean;
 }
 
 interface GuestFormState {
@@ -90,9 +104,22 @@ const emptyEventForm: EventFormState = {
 
 const emptyTierForm: TierFormState = {
   name: '',
+  sector: 'General',
   price: '',
   quota: '',
   sort_order: '0',
+  starts_at: '',
+  ends_at: '',
+  auto_advance: true,
+};
+
+/** Estado efectivo de la tanda → color del chip (tema claro del panel). */
+const TIER_STATUS_BADGE: Record<TierStatus, string> = {
+  upcoming: 'bg-gray-100 text-gray-600',
+  active: 'bg-green-100 text-green-700',
+  active_by_sellout: 'bg-cyan-100 text-cyan-700',
+  sold_out: 'bg-red-100 text-red-700',
+  finalized: 'bg-amber-100 text-amber-700',
 };
 
 const emptyGuestForm: GuestFormState = {
@@ -188,6 +215,17 @@ export default function OrganizerDashboardPage() {
   const [newTierForm, setNewTierForm] = useState<TierFormState>(emptyTierForm);
   const [editingTierId, setEditingTierId] = useState<string | null>(null);
   const [editingTierForm, setEditingTierForm] = useState<TierFormState>(emptyTierForm);
+
+  // Reloj para el estado en vivo de cada tanda (Próximamente / Activa / …)
+  const [tierNow, setTierNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (tab !== 'tandas') return;
+    const id = window.setInterval(() => setTierNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [tab]);
+
+  // Estado efectivo de cada tanda con la MISMA regla del backend (S2).
+  const tierStatuses = computeTierStatuses(tiers, tierNow);
 
   // S4 / S5 — tickets del evento
   const [tickets, setTickets] = useState<TicketRecord[]>([]);
@@ -487,10 +525,37 @@ export default function OrganizerDashboardPage() {
   // S3 — tandas
   // ---------------------------------------------------------------------------
 
+  const tierDateRangeError = (form: TierFormState): string | null => {
+    const startMs = form.starts_at ? Date.parse(form.starts_at) : NaN;
+    const endMs = form.ends_at ? Date.parse(form.ends_at) : NaN;
+    if (
+      (form.starts_at && Number.isNaN(startMs)) ||
+      (form.ends_at && Number.isNaN(endMs))
+    ) {
+      return 'Fecha y hora de vigencia inválidas.';
+    }
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs <= startMs) {
+      return 'La fecha de cierre debe ser posterior a la fecha de inicio.';
+    }
+    return null;
+  };
+
   const parseTierForm = (
     form: TierFormState
-  ): { name: string; price: number; quota: number; sort_order: number } | null => {
+  ):
+    | {
+        name: string;
+        sector: string;
+        price: number;
+        quota: number;
+        sort_order: number;
+        starts_at: string | null;
+        ends_at: string | null;
+        auto_advance: boolean;
+      }
+    | null => {
     const name = form.name.trim();
+    const sector = form.sector.trim() || 'General';
     const price = Number(form.price);
     const quota = Number(form.quota);
     const sortOrder = Number(form.sort_order);
@@ -507,13 +572,35 @@ export default function OrganizerDashboardPage() {
     ) {
       return null;
     }
-    return { name, price, quota, sort_order: sortOrder };
+    const startsAt = form.starts_at ? new Date(form.starts_at) : null;
+    const endsAt = form.ends_at ? new Date(form.ends_at) : null;
+    if (
+      (startsAt && Number.isNaN(startsAt.getTime())) ||
+      (endsAt && Number.isNaN(endsAt.getTime()))
+    ) {
+      return null;
+    }
+    return {
+      name,
+      sector,
+      price,
+      quota,
+      sort_order: sortOrder,
+      starts_at: startsAt ? startsAt.toISOString() : null,
+      ends_at: endsAt ? endsAt.toISOString() : null,
+      auto_advance: form.auto_advance,
+    };
   };
 
   const handleCreateTier = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedEvent) return;
     setTiersError(null);
+    const dateError = tierDateRangeError(newTierForm);
+    if (dateError) {
+      setTiersError(dateError);
+      return;
+    }
     const parsed = parseTierForm(newTierForm);
     if (!parsed) {
       setTiersError('Completá nombre, precio, cupo y orden válidos (el cupo debe ser mayor a 0).');
@@ -522,9 +609,13 @@ export default function OrganizerDashboardPage() {
     const { error } = await insertRow('ticket_tiers', {
       event_id: selectedEvent.id,
       name: parsed.name,
+      sector: parsed.sector,
       price: parsed.price,
       quota: parsed.quota,
       sort_order: parsed.sort_order,
+      starts_at: parsed.starts_at,
+      ends_at: parsed.ends_at,
+      auto_advance: parsed.auto_advance,
     });
     if (error) {
       setTiersError('No se pudo crear la tanda.');
@@ -536,6 +627,11 @@ export default function OrganizerDashboardPage() {
 
   const handleUpdateTier = async (tier: TicketTier) => {
     setTiersError(null);
+    const dateError = tierDateRangeError(editingTierForm);
+    if (dateError) {
+      setTiersError(dateError);
+      return;
+    }
     const parsed = parseTierForm(editingTierForm);
     if (!parsed) {
       setTiersError('Completá nombre, precio, cupo y orden válidos (el cupo debe ser mayor a 0).');
@@ -545,9 +641,13 @@ export default function OrganizerDashboardPage() {
       'ticket_tiers',
       {
         name: parsed.name,
+        sector: parsed.sector,
         price: parsed.price,
         quota: parsed.quota,
         sort_order: parsed.sort_order,
+        starts_at: parsed.starts_at,
+        ends_at: parsed.ends_at,
+        auto_advance: parsed.auto_advance,
       },
       { id: tier.id }
     );
@@ -555,13 +655,7 @@ export default function OrganizerDashboardPage() {
       setTiersError('No se pudo actualizar la tanda.');
       return;
     }
-    setTiers((prev) =>
-      prev.map((t) =>
-        t.id === tier.id
-          ? { ...t, name: parsed.name, price: parsed.price, quota: parsed.quota, sort_order: parsed.sort_order }
-          : t
-      )
-    );
+    setTiers((prev) => prev.map((t) => (t.id === tier.id ? { ...t, ...parsed } : t)));
     setEditingTierId(null);
     setEditingTierForm(emptyTierForm);
   };
@@ -1285,6 +1379,82 @@ export default function OrganizerDashboardPage() {
                       className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
                     />
                   </div>
+                  <div>
+                    <label
+                      htmlFor="tier-sector"
+                      className="block text-sm font-medium text-gray-700 mb-1"
+                    >
+                      Sector / Categoría
+                    </label>
+                    <input
+                      id="tier-sector"
+                      type="text"
+                      value={newTierForm.sector}
+                      onChange={(e) =>
+                        setNewTierForm((prev) => ({ ...prev, sector: e.target.value }))
+                      }
+                      placeholder="General"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="tier-starts-at"
+                      className="block text-sm font-medium text-gray-700 mb-1"
+                    >
+                      Inicio de venta (opcional)
+                    </label>
+                    <input
+                      id="tier-starts-at"
+                      type="datetime-local"
+                      value={newTierForm.starts_at}
+                      onChange={(e) =>
+                        setNewTierForm((prev) => ({ ...prev, starts_at: e.target.value }))
+                      }
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="tier-ends-at"
+                      className="block text-sm font-medium text-gray-700 mb-1"
+                    >
+                      Cierre de venta (opcional)
+                    </label>
+                    <input
+                      id="tier-ends-at"
+                      type="datetime-local"
+                      value={newTierForm.ends_at}
+                      onChange={(e) =>
+                        setNewTierForm((prev) => ({ ...prev, ends_at: e.target.value }))
+                      }
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="tier-auto-advance"
+                      className="flex items-start gap-2 text-sm font-medium text-gray-700"
+                    >
+                      <input
+                        id="tier-auto-advance"
+                        type="checkbox"
+                        checked={newTierForm.auto_advance}
+                        onChange={(e) =>
+                          setNewTierForm((prev) => ({
+                            ...prev,
+                            auto_advance: e.target.checked,
+                          }))
+                        }
+                        className="mt-0.5 h-4 w-4 rounded border-gray-300"
+                      />
+                      <span>Habilitar automáticamente si se agota la tanda anterior</span>
+                    </label>
+                    <p className="text-xs text-gray-500 mt-1">
+                      Dentro del mismo sector, si la tanda anterior (por orden) se agota o finaliza,
+                      esta se activa sin esperar al inicio.
+                    </p>
+                  </div>
                 </div>
                 {tiersError && <p className="text-sm text-red-600">{tiersError}</p>}
                 <button
@@ -1300,134 +1470,242 @@ export default function OrganizerDashboardPage() {
               ) : tiers.length === 0 ? (
                 <p className="text-sm text-gray-600">Este evento todavía no tiene tandas.</p>
               ) : (
-                <div className="space-y-3">
-                  {tiers.map((tier) => {
-                    const available = tier.quota - tier.sold_count - tier.reserved_count;
-                    const isEditing = editingTierId === tier.id;
-                    return (
-                      <div key={tier.id} className="border border-gray-200 rounded-xl p-4 bg-white">
-                        {isEditing ? (
-                          <div className="space-y-3">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <input
-                                type="text"
-                                aria-label="Nombre de la tanda"
-                                value={editingTierForm.name}
-                                onChange={(e) =>
-                                  setEditingTierForm((prev) => ({ ...prev, name: e.target.value }))
-                                }
-                                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                              />
-                              <input
-                                type="number"
-                                aria-label="Precio de la tanda"
-                                min={0}
-                                step="0.01"
-                                value={editingTierForm.price}
-                                onChange={(e) =>
-                                  setEditingTierForm((prev) => ({ ...prev, price: e.target.value }))
-                                }
-                                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                              />
-                              <input
-                                type="number"
-                                aria-label="Cupo de la tanda"
-                                min={1}
-                                value={editingTierForm.quota}
-                                onChange={(e) =>
-                                  setEditingTierForm((prev) => ({ ...prev, quota: e.target.value }))
-                                }
-                                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                              />
-                              <input
-                                type="number"
-                                aria-label="Orden de la tanda"
-                                value={editingTierForm.sort_order}
-                                onChange={(e) =>
-                                  setEditingTierForm((prev) => ({
-                                    ...prev,
-                                    sort_order: e.target.value,
-                                  }))
-                                }
-                                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                              />
-                            </div>
-                            <div className="flex gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateTier(tier)}
-                                className="px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold"
-                              >
-                                Guardar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingTierId(null)}
-                                className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div>
-                                <h4 className="text-base font-bold text-gray-800">{tier.name}</h4>
-                                <p className="text-sm text-gray-600">Precio: ${tier.price}</p>
-                              </div>
-                              <span
-                                className={`text-xs font-semibold px-2 py-1 rounded uppercase ${
-                                  tier.is_active
-                                    ? 'bg-green-100 text-green-700'
-                                    : 'bg-gray-100 text-gray-600'
-                                }`}
-                              >
-                                {tier.is_active ? 'activa' : 'pausada'}
-                              </span>
-                            </div>
-                            <p className="text-sm text-gray-600">
-                              Cupo: {tier.quota} · Vendidas: {tier.sold_count} · Reservadas:{' '}
-                              {tier.reserved_count} · Disponibles: {available}
-                            </p>
-                            <p className="text-sm text-gray-500">Orden: {tier.sort_order}</p>
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleToggleTier(tier)}
-                                className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700"
-                              >
-                                {tier.is_active ? 'Pausar' : 'Activar'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingTierId(tier.id);
-                                  setEditingTierForm({
-                                    name: tier.name,
-                                    price: String(tier.price),
-                                    quota: String(tier.quota),
-                                    sort_order: String(tier.sort_order),
-                                  });
-                                  setTiersError(null);
-                                }}
-                                className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700"
-                              >
-                                Editar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteTier(tier)}
-                                className="px-3 py-2 border border-red-200 text-red-600 rounded-lg text-sm"
-                              >
-                                Eliminar
-                              </button>
-                            </div>
-                          </div>
-                        )}
+                <div className="space-y-5">
+                  {groupTiersBySector(tiers).map((group) => (
+                    <div key={group.sector} className="space-y-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-indigo-700">
+                          Sector / Categoría
+                        </span>
+                        <span className="rounded-full bg-indigo-100 px-2.5 py-1 text-sm font-semibold text-indigo-800">
+                          {group.sector}
+                        </span>
+                        <span className="text-xs text-gray-500">
+                          {group.tiers.length} tanda(s) · ordenadas por preventa
+                        </span>
                       </div>
-                    );
-                  })}
+                      {group.tiers.map((tier) => {
+                        const available = tier.quota - tier.sold_count - tier.reserved_count;
+                        const isEditing = editingTierId === tier.id;
+                        const statusView = tierStatuses.get(tier.id);
+                        const statusKey = statusView?.status ?? 'upcoming';
+                        return (
+                          <div
+                            key={tier.id}
+                            className="border border-gray-200 rounded-xl p-4 bg-white"
+                          >
+                            {isEditing ? (
+                              <div className="space-y-3">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <input
+                                    type="text"
+                                    aria-label="Nombre de la tanda"
+                                    value={editingTierForm.name}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        name: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                                  />
+                                  <input
+                                    type="text"
+                                    aria-label="Sector de la tanda"
+                                    value={editingTierForm.sector}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        sector: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="General"
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                                  />
+                                  <input
+                                    type="number"
+                                    aria-label="Precio de la tanda"
+                                    min={0}
+                                    step="0.01"
+                                    value={editingTierForm.price}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        price: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                                  />
+                                  <input
+                                    type="number"
+                                    aria-label="Cupo de la tanda"
+                                    min={1}
+                                    value={editingTierForm.quota}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        quota: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                                  />
+                                  <input
+                                    type="number"
+                                    aria-label="Orden de la tanda"
+                                    value={editingTierForm.sort_order}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        sort_order: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                                  />
+                                  <input
+                                    type="datetime-local"
+                                    aria-label="Inicio de venta de la tanda"
+                                    value={editingTierForm.starts_at}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        starts_at: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                                  />
+                                  <input
+                                    type="datetime-local"
+                                    aria-label="Cierre de venta de la tanda"
+                                    value={editingTierForm.ends_at}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        ends_at: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                                  />
+                                </div>
+                                <label className="flex items-start gap-2 text-sm text-gray-700">
+                                  <input
+                                    type="checkbox"
+                                    aria-label="Activación automática de la tanda"
+                                    checked={editingTierForm.auto_advance}
+                                    onChange={(e) =>
+                                      setEditingTierForm((prev) => ({
+                                        ...prev,
+                                        auto_advance: e.target.checked,
+                                      }))
+                                    }
+                                    className="mt-0.5 h-4 w-4 rounded border-gray-300"
+                                  />
+                                  <span>Habilitar automáticamente si se agota la tanda anterior</span>
+                                </label>
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateTier(tier)}
+                                    className="px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold"
+                                  >
+                                    Guardar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingTierId(null)}
+                                    className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="space-y-2">
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <h4 className="text-base font-bold text-gray-800">
+                                        {tier.name}
+                                      </h4>
+                                      <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-indigo-700">
+                                        {tier.sector}
+                                      </span>
+                                    </div>
+                                    <p className="text-sm text-gray-600">Precio: ${tier.price}</p>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                      className={`text-xs font-semibold px-2 py-1 rounded uppercase ${TIER_STATUS_BADGE[statusKey]}`}
+                                    >
+                                      {statusView?.label ?? 'Próximamente'}
+                                    </span>
+                                    <span
+                                      className={`text-xs font-semibold px-2 py-1 rounded uppercase ${
+                                        tier.is_active
+                                          ? 'bg-green-100 text-green-700'
+                                          : 'bg-gray-100 text-gray-600'
+                                      }`}
+                                    >
+                                      {tier.is_active ? 'activa' : 'pausada'}
+                                    </span>
+                                  </div>
+                                </div>
+                                <p className="text-sm text-gray-600">
+                                  Cupo: {tier.quota} · Vendidas: {tier.sold_count} · Reservadas:{' '}
+                                  {tier.reserved_count} · Disponibles: {available}
+                                </p>
+                                <p className="text-sm text-gray-600">
+                                  Vigencia:{' '}
+                                  {formatTierDateRange(tier) ?? 'Sin fechas definidas'}
+                                </p>
+                                <p className="text-sm text-gray-500">
+                                  Orden: {tier.sort_order} · Activación automática:{' '}
+                                  {tier.auto_advance ? 'sí' : 'no'}
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleTier(tier)}
+                                    className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700"
+                                  >
+                                    {tier.is_active ? 'Pausar' : 'Activar'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingTierId(tier.id);
+                                      setEditingTierForm({
+                                        name: tier.name,
+                                        sector: tier.sector,
+                                        price: String(tier.price),
+                                        quota: String(tier.quota),
+                                        sort_order: String(tier.sort_order),
+                                        starts_at: tier.starts_at
+                                          ? toDatetimeLocal(tier.starts_at)
+                                          : '',
+                                        ends_at: tier.ends_at ? toDatetimeLocal(tier.ends_at) : '',
+                                        auto_advance: tier.auto_advance,
+                                      });
+                                      setTiersError(null);
+                                    }}
+                                    className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700"
+                                  >
+                                    Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteTier(tier)}
+                                    className="px-3 py-2 border border-red-200 text-red-600 rounded-lg text-sm"
+                                  >
+                                    Eliminar
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
