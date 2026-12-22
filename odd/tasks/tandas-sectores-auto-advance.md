@@ -58,7 +58,7 @@ Función pura para calcular el estado efectivo de cada tanda **agrupada por `sec
 | T3 | S3, S7 | `supabase/functions/create-preference/index.ts` | `39f96bf` |
 | T4 | S4 | `src/pages/OrganizerDashboardPage.tsx` | `0bd40c9` |
 | T5 | S5 | `src/pages/EventDetailPage.tsx` | `0bd40c9` |
-| T6 | S6, S7 | `npx tsc --noEmit`, `npm run build`, `db push --remote`, deploy `create-preference`, `git push origin main` | pendiente de push |
+| T6 | S6, S7 | `npx tsc --noEmit`, `npm run build`, `db push --remote`, deploy `create-preference`, `git push origin main` | `2d38637..e129797` (push OK) |
 
 ## Log
 
