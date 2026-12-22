@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { jsonResponse } from '../_shared/cors.ts';
 import { generateQrToken } from '../_shared/qr.ts';
+import { computeTierStatuses, type TierStatusSource } from '../_shared/tier-status.ts';
 
 // ===== Types (contrato: src/types/api.ts) =====
 interface CreatePreferenceItem {
@@ -83,24 +84,59 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: 'Failed to release expired orders' }, 500);
   }
 
-  // 2. Fetch tier data to compute total amount
-  const tierIds = body.items.map((i) => i.tier_id);
+  // 2. Fetch ALL tiers of this event so the chain-activation rule can be applied
+  //    across the whole sector (Spec: odd/tasks/tandas-sectores-auto-advance.md, T3, S3).
+  //    Filtering by `event_id` also rejects tiers belonging to another event.
   const { data: tiers, error: tiersError } = await supabase
     .from('ticket_tiers')
-    .select('id, name, price')
-    .in('id', tierIds);
+    .select(
+      'id, event_id, name, price, quota, sold_count, reserved_count, starts_at, ends_at, sector, sort_order, auto_advance'
+    )
+    .eq('event_id', body.event_id);
   if (tiersError || !tiers) {
     return jsonResponse({ error: 'Failed to fetch ticket tiers' }, 500);
   }
 
-  // Compute subtotal: each holder name = 1 entry at tier price
+  // Effective status per tier: the SAME pure rule the frontend renders
+  // (src/lib/tier-status.ts), grouped by sector and ordered by sort_order.
+  const now = Date.now();
+  const tierStatuses = computeTierStatuses(tiers as unknown as TierStatusSource[], now);
+
+  // Compute subtotal and validate that every tier is actually purchasable now.
   let totalAmount = 0;
   for (const item of body.items) {
     const tier = tiers.find((t) => t.id === item.tier_id);
     if (!tier) {
       return jsonResponse({ error: `Tier not found: ${item.tier_id}` }, 404);
     }
-    totalAmount += tier.price * item.holder_names.length;
+    const qty = item.holder_names.length;
+    const view = tierStatuses.get(tier.id);
+    const remaining = Math.max(0, tier.quota - tier.sold_count - tier.reserved_count);
+
+    if (tier.sold_count + tier.reserved_count + qty > tier.quota) {
+      return jsonResponse(
+        {
+          error:
+            remaining === 0
+              ? `La tanda "${tier.name}" está agotada (SOLD OUT).`
+              : `La tanda "${tier.name}" no tiene stock suficiente: quedan ${remaining} entrada(s).`,
+        },
+        409
+      );
+    }
+    if (view?.status === 'finalized') {
+      return jsonResponse(
+        { error: `La tanda "${tier.name}" finalizó su venta y ya no está disponible.` },
+        409
+      );
+    }
+    if (!view?.selectable) {
+      return jsonResponse(
+        { error: `La tanda "${tier.name}" todavía no está disponible para la venta.` },
+        409
+      );
+    }
+    totalAmount += tier.price * qty;
   }
 
   // 3. Reserve stock atomically for each tier using reserve_tier_quota
@@ -109,16 +145,17 @@ Deno.serve(async (req) => {
     if (!tier) {
       return jsonResponse({ error: `Tier not found: ${item.tier_id}` }, 404);
     }
-    // TTL de reserva: 15 minutos
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-    // Reserve first, then set the expires_at on the order
+    // Reserve first, then set the expires_at on the order (TTL de reserva: 15 minutos)
     const { data: reserved, error: reserveError } = await supabase.rpc('reserve_tier_quota', {
       p_tier_id: item.tier_id,
       p_quantity: item.holder_names.length,
     });
     if (reserveError || !reserved) {
       console.error('reserve_tier_quota error:', reserveError);
-      return jsonResponse({ error: `No available stock for tier ${item.tier_id}` }, 409);
+      return jsonResponse(
+        { error: `La tanda "${tier.name}" ya no tiene stock disponible.` },
+        409
+      );
     }
   }
 
