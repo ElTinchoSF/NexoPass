@@ -301,7 +301,7 @@ export default function EventDetailPage() {
                       className={`relative overflow-hidden rounded-xl border p-4 transition ${TIER_PUBLIC_CARD[statusKey]}`}
                     >
                       {statusKey === 'sold_out' && (
-                        <span className="pointer-events-none absolute right-3 top-3 rotate-6 rounded border-2 border-red-500/70 bg-red-500/15 px-3 py-1 text-xs font-black uppercase tracking-widest text-red-300">
+                        <span className="pointer-events-none absolute inset-0 z-10 flex -rotate-12 items-center justify-center whitespace-nowrap rounded-lg border-2 border-rose-500/80 bg-slate-950/75 px-5 py-1.5 text-2xl font-extrabold tracking-[0.2em] text-rose-400 shadow-lg backdrop-blur-[1px] sm:text-3xl">
                           SOLD OUT
                         </span>
                       )}
@@ -320,26 +320,32 @@ export default function EventDetailPage() {
                           </p>
                           {dateRange && <p className="text-xs text-slate-500 mt-1">{dateRange}</p>}
                         </div>
-                        <div className="flex items-center gap-2">
-                          <label className="text-sm text-slate-400" htmlFor={`qty-${tier.id}`}>
-                            Cant.
-                          </label>
-                          <select
-                            id={`qty-${tier.id}`}
-                            value={selected}
-                            disabled={!canBuy}
-                            onChange={(e) => changeQuantity(tier.id, Number(e.target.value))}
-                            className="border border-slate-700 bg-slate-900 rounded-lg px-2 py-1.5 text-sm text-slate-200 disabled:opacity-50"
-                          >
-                            {Array.from({ length: Math.min(available, 10) + 1 }, (_, i) => i).map(
-                              (n) => (
+                        {statusKey !== 'sold_out' && (
+                          <div className="flex items-center gap-2">
+                            <label
+                              className="text-sm text-slate-400"
+                              htmlFor={`qty-${tier.id}`}
+                            >
+                              Cant.
+                            </label>
+                            <select
+                              id={`qty-${tier.id}`}
+                              value={selected}
+                              disabled={!canBuy}
+                              onChange={(e) => changeQuantity(tier.id, Number(e.target.value))}
+                              className="border border-slate-700 bg-slate-900 rounded-lg px-2 py-1.5 text-sm text-slate-200 disabled:opacity-50"
+                            >
+                              {Array.from(
+                                { length: Math.min(available, 10) + 1 },
+                                (_, i) => i
+                              ).map((n) => (
                                 <option key={n} value={n}>
                                   {n}
                                 </option>
-                              )
-                            )}
-                          </select>
-                        </div>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                       </div>
                       {!view?.selectable && (
                         <p className="text-xs mt-2 text-slate-500">
