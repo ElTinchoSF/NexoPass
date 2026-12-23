@@ -13,6 +13,12 @@ export type ScanResultType =
   | 'cancelled_or_refunded'
   | 'conflict';
 export type DiscountType = 'percentage' | 'fixed_amount';
+/** Quién asume el fee en ventas pagas (`events.fee_payer`). */
+export type FeePayer = 'buyer' | 'organizer' | 'split';
+/** Estado de la liquidación del evento (`events.settlement_status`). */
+export type SettlementStatus = 'pending' | 'paid' | 'waived';
+/** Cómo se pagó la orden (`orders.payment_method`). */
+export type OrderPaymentMethod = 'mercadopago' | 'cash' | 'door_transfer';
 
 export interface SpecialGuestPerks {
   free_drinks?: number;
@@ -46,6 +52,12 @@ export interface EventRecord {
   mp_mode: MpPaymentMode;
   service_fee_percent: number;
   fee_paid_by_attendee: boolean;
+  fee_payer: FeePayer;
+  platform_fee_percent: number;
+  guest_fee_percent: number;
+  guest_fee_min: number;
+  is_sponsored: boolean;
+  settlement_status: SettlementStatus;
   has_buffet_module: boolean;
   created_by: string;
   created_at: string;
@@ -80,6 +92,8 @@ export interface OrderRecord {
   discount_amount: number;
   service_fee_amount: number;
   mp_fee_amount: number;
+  platform_fee_amount: number;
+  payment_method: OrderPaymentMethod;
   total_amount: number;
   status: OrderStatus;
   show_status_to_attendee: boolean;
@@ -106,6 +120,7 @@ export interface TicketRecord {
   qr_token: string;
   qr_signature: string;
   perks: SpecialGuestPerks;
+  platform_fee_amount: number;
   valid_until: string | null;
   promoter_id: string | null;
   used_at: string | null;
