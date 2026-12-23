@@ -62,6 +62,23 @@ function categoryLabel(category: TicketCategory): string {
   }
 }
 
+/**
+ * Chip de categoría en el overlay de escaneo: colores sólidos y opacos, legibles
+ * sobre los tres tonos del fondo (verde / amarillo / rojo) y en pantalla de celular.
+ * `guest` (blanco) y `special_guest` (violeta con anillo blanco y estrellas) son
+ * inconfundibles entre sí, incluso en sol o de noche en la puerta.
+ */
+function categoryChipClass(category: TicketCategory): string {
+  switch (category) {
+    case 'paid':
+      return 'bg-slate-900 text-white ring-1 ring-white/60 text-lg px-4 py-1';
+    case 'guest':
+      return 'bg-white text-slate-900 ring-2 ring-slate-900/40 text-lg px-4 py-1';
+    case 'special_guest':
+      return 'bg-purple-600 text-white ring-4 ring-white text-2xl px-6 py-2';
+  }
+}
+
 /** Líneas de perks para `special_guest` (tragos, caché y notas). */
 function perkLines(perks: SpecialGuestPerks, category: TicketCategory): string[] {
   if (category !== 'special_guest') return [];
@@ -142,8 +159,12 @@ function FeedbackOverlay({
       <p className="text-5xl font-black uppercase tracking-wide">{verdict.title}</p>
       {verdict.holderName && <p className="text-4xl font-bold">{verdict.holderName}</p>}
       {verdict.category && (
-        <span className="rounded-full bg-black/30 px-4 py-1 text-lg font-semibold">
+        <span
+          className={`inline-flex items-center gap-2 rounded-full font-black uppercase tracking-wide shadow-lg ${categoryChipClass(verdict.category)}`}
+        >
+          {verdict.category === 'special_guest' && <span aria-hidden="true">★</span>}
           {categoryLabel(verdict.category)}
+          {verdict.category === 'special_guest' && <span aria-hidden="true">★</span>}
         </span>
       )}
       {verdict.detail && <p className="text-xl font-medium">{verdict.detail}</p>}
