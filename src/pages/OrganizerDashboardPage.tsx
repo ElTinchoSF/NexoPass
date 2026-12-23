@@ -172,6 +172,14 @@ const SETTLEMENT_BADGE: Record<SettlementStatus, string> = {
   waived: 'bg-gray-100 text-gray-600',
 };
 
+/** Mismas etiquetas que usa /admin (SETTLEMENT_STATUS_OPTIONS): el mismo estado
+ *  no debe leerse en español en una pantalla y como enum crudo en la otra. */
+const SETTLEMENT_STATUS_LABEL: Record<SettlementStatus, string> = {
+  pending: 'Pendiente',
+  paid: 'Pagada',
+  waived: 'Bonificada',
+};
+
 const emptyGuestForm: GuestFormState = {
   holder_full_name: '',
   category: 'guest',
@@ -2741,7 +2749,7 @@ export default function OrganizerDashboardPage() {
                     <span
                       className={`text-xs font-semibold px-2 py-1 rounded uppercase ${SETTLEMENT_BADGE[selectedEvent.settlement_status]}`}
                     >
-                      {selectedEvent.settlement_status}
+                      {SETTLEMENT_STATUS_LABEL[selectedEvent.settlement_status] ?? selectedEvent.settlement_status}
                     </span>
                     <p className="text-xs text-gray-500">Lo gestiona el panel de administración.</p>
                   </div>
