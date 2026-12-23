@@ -1,8 +1,12 @@
 /**
- * Basename del router compatible con `base: './'` de vite.config.ts.
+ * Basename del router derivado del `base` de vite.config.ts.
  *
- * - Si `BASE_URL` es absoluto (dev o base '/repo/'), se usa tal cual.
- * - Si es relativo ('./'), Vite no conoce el subpath del sitio en GitHub Pages
+ * - Produccion y preview: `BASE_URL` es absoluto (`/NexoPass/`) y se usa
+ *   normalizado sin slash final, para que `stripBasename` acepte tambien
+ *   `/NexoPass` sin barra (GitHub Pages lo redirige con slash, pero no
+ *   dependemos de ese redirect).
+ * - Dev: `BASE_URL` es `/` y se usa tal cual.
+ * - Fallback defensivo: si `BASE_URL` fuera relativo (`'./'`), Vite no conoce el subpath del sitio en GitHub Pages
  *   y `stripBasename(path, './')` devuelve null en @remix-run/router (probado),
  *   por lo que ninguna ruta matchearía bajo un subpath de proyecto. Se deriva de
  *   la URL real del bundle emitido (`./assets/index-xxx.js` → `/repo/assets/…`):
@@ -14,7 +18,10 @@
  */
 export function resolveBasename(): string {
   const base = import.meta.env.BASE_URL;
-  if (base.startsWith('/')) return base;
+  if (base.startsWith('/')) {
+    // '/NexoPass/' -> '/NexoPass'; la raiz '/' queda igual.
+    return base.length > 1 ? base.replace(/\/+$/, '') : '/';
+  }
   const moduleSrc = document.querySelector('script[type="module"]')?.getAttribute('src') ?? '';
   if (!moduleSrc) return '/';
   const bundlePath = new URL(moduleSrc, window.location.href).pathname;

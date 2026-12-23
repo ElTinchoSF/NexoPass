@@ -208,6 +208,10 @@ el cliente con la anon key.
 
 - Los archivos `.env*` no se modifican por política; usar `supabase secrets set`
   para las Edge Variables y los secrets del repo para el build.
-- `vite.config.ts` usa `base: './'` (assets relativos) y el basename del router
-  se deriva en runtime (`src/App.tsx` → `resolveBasename`), por lo que funciona
-  tanto en sitio de proyecto (`/repo/`) como en dominio en raíz.
+- `vite.config.ts` usa base absoluta `/NexoPass/` en build y `/` en dev
+  (`vite preview` conserva la de build). Para publicar en la raíz de un
+  dominio propio, exportar `VITE_BASE_PATH=/` en el build (junto con
+  `pathSegmentsToKeep = 0` en `public/404.html`). Los assets salen absolutos, por lo que
+  el `history.replaceState` del fallback `404.html` no los rompe al recargar
+  una subruta. El basename del router se lee de `BASE_URL`
+  (`src/App.tsx` → `resolveBasename`).
