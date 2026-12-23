@@ -167,6 +167,25 @@ function deriveSlug(title: string): string {
   return title.trim().toLowerCase().replace(/\s+/g, '-');
 }
 
+/**
+ * Devuelve el detalle real de un error de PostgREST/Supabase. Sin esto el
+ * formulario solo muestra "No se pudo crear el evento." y la causa (por ejemplo
+ * 23502 null value in column organizer_id, o 42501 row-level security) queda
+ * invisible para quien reporta el problema.
+ */
+function describeWriteError(error: {
+  code?: string;
+  message?: string;
+  details?: string;
+  hint?: string;
+}): string {
+  const parts = [error.message, error.details, error.hint].filter(
+    (part): part is string => Boolean(part && part.trim())
+  );
+  const text = parts.join(' · ');
+  return text ? `${text}${error.code ? ` [${error.code}]` : ''}` : 'Sin detalle del servidor.';
+}
+
 function escapeCsv(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
@@ -494,7 +513,7 @@ export default function OrganizerDashboardPage() {
       if (editingEvent) {
         const { error } = await updateRow('events', payload, { id: editingEvent.id });
         if (error) {
-          setEventFormError('No se pudo guardar el evento.');
+          setEventFormError(`No se pudo guardar el evento. ${describeWriteError(error)}`);
           return;
         }
         const applyUpdate = (prev: EventRecord): EventRecord => ({
@@ -507,9 +526,16 @@ export default function OrganizerDashboardPage() {
           prev && prev.id === editingEvent.id ? applyUpdate(prev) : prev
         );
       } else {
-        const { error } = await insertRow('events', { ...payload, created_by: userId });
+        // `organizer_id` es NOT NULL en public.events, sin default y sin trigger
+        // que lo rellene; omitirlo daba 23502. Debe ser auth.uid() para que la
+        // policy INSERT events_insert_organizer_or_admin lo acepte.
+        const { error } = await insertRow('events', {
+          ...payload,
+          created_by: userId,
+          organizer_id: userId,
+        });
         if (error) {
-          setEventFormError('No se pudo crear el evento.');
+          setEventFormError(`No se pudo crear el evento. ${describeWriteError(error)}`);
           return;
         }
         await loadEvents();
