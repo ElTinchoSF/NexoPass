@@ -81,7 +81,14 @@ Deno.serve(async (req) => {
   const { data: releaseResult, error: releaseError } = await supabase.rpc('release_expired_orders');
   if (releaseError) {
     console.error('release_expired_orders error:', releaseError);
-    return jsonResponse({ error: 'Failed to release expired orders' }, 500);
+    // Se devuelve el detalle real de Postgres además del mensaje genérico:
+    // sin `detail` el cliente solo ve "Failed to release expired orders" y la
+    // causa raíz queda invisible. EventDetailPage muestra `detail` antes que
+    // `error` (contrato src/types/api.ts / lectura de error.context).
+    return jsonResponse(
+      { error: 'Failed to release expired orders', detail: releaseError.message },
+      500
+    );
   }
 
   // 2. Fetch ALL tiers of this event so the chain-activation rule can be applied
