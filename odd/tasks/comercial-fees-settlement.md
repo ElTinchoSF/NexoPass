@@ -87,3 +87,29 @@ En `/organizador` y/o `/puerta/:eventId` (solo para `organizer`, `co_organizer`,
 ## Log
 
 - **L1** (verbatim, solicitud original): "Necesito implementar en NexoPass el paquete completo de mejoras comerciales, de facturación/liquidación, venta en puerta y el ajuste visual del footer." + los puntos 1 a 6 con todos los valores exactos (`fee_payer` default `'buyer'`; `platform_fee_percent` default `4.00`; `guest_fee_percent` default `3.00`; `guest_fee_min` default `300.00`; `settlement_status` en `('pending','paid','waived')`; `payment_method` en `('mercadopago','cash','door_transfer')`; fórmula `MAX(guest_fee_min, ROUND(precio_tanda_paga_mas_barata * (guest_fee_percent / 100)))`; gross-up `total = neto / (1 - tasa_total)`; badge `Bonificado — Sponsor NexoPass ($0)`).
+
+## Commits
+
+| ID | Spec | Commit |
+|----|------|--------|
+| T1 | S2 | `d4ddfa8` (migración `0011`, aplicada e idempotente) |
+| T2 | S2 | `d4ddfa8` |
+| T3 | S1 | `d4ddfa8` |
+| T4 | S3 | `d4ddfa8` (`src/lib/fee-rules.ts` + `_shared/fee-rules.ts`, paridad byte a byte) |
+| T5 | S3.1 | `d26db4d` |
+| T6 | S4 | `2ffc602` (Edge Function `door-sale`) + `91f5c62` (UI) |
+| T7 | S5 | `d36e1d9` |
+| T8 | S5 | `91f5c62` |
+| T9 | S2 | `d36e1d9` |
+| T11 | S3.3 | `d26db4d` (migración `0012`, aplicada e idempotente) |
+| T12 | S4 | `91f5c62` (`visibleEvents` incluye `collaborator`, decisión del usuario) |
+| T10 | S6 | `097589e..abf8972` (push a `origin/main`) |
+
+## Evidencia de verificación (T6/T10)
+
+- `npx tsc --noEmit` → exit 0 · `npm run build` → exit 0.
+- Migración `0011` y `0012` aplicadas en remoto y **re-ejecutadas sin errores** (idempotencia comprobada, no asumida).
+- Postura RLS de `organizer_mp_accounts` verificada con `has_table_privilege` en remoto: INSERT solo `service_role`/`postgres`, SELECT con policy `is_admin()`; `anon` y `authenticated` sin escritura.
+- Matemática de fees verificada de forma independiente con 19 aserciones contra las fórmulas del S3 (gross-up `buyer`, `organizer`, `split`, `sponsored`, `MAX(guest_fee_min, ROUND(...))`, caso sin tandas pagas): 19/19 OK.
+- Paridad frontend/backend confirmada: ambos llaman a `computePaidSale` con `DEFAULT_MP_FEE_RATE`, y el backend congela y cobra el mismo `sale.total_amount`.
+- **No ejecutado:** `scripts/smoke-test.mjs` (requiere credenciales que no debo leer) y prueba end-to-end de checkout con Mercado Pago.
