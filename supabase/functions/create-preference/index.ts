@@ -2,6 +2,13 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { jsonResponse } from '../_shared/cors.ts';
 import { generateQrToken } from '../_shared/qr.ts';
 import { computeTierStatuses, type TierStatusSource } from '../_shared/tier-status.ts';
+import {
+  computePaidSale,
+  DEFAULT_MP_FEE_RATE,
+  round2,
+  type FeeConfig,
+  type FeePayer,
+} from '../_shared/fee-rules.ts';
 
 // ===== Types (contrato: src/types/api.ts) =====
 interface CreatePreferenceItem {
@@ -25,6 +32,21 @@ interface CreatePreferenceResponse {
   sandbox_init_point: string;
   reserved_until: string;
   total_amount: number;
+  // Desglose congelado de la venta (S3.1), mismos campos que public.orders
+  subtotal_amount: number;
+  platform_fee_amount: number;
+  mp_fee_amount: number;
+}
+
+/** Campos de `public.events` que definen el desglose de fees (S2/S3.1).
+ *  `organizer_id`: para el MP Split condicional (S3.3). */
+interface EventFeeRow {
+  organizer_id: string;
+  fee_payer: FeePayer;
+  platform_fee_percent: number | string;
+  guest_fee_percent: number | string;
+  guest_fee_min: number | string;
+  is_sponsored: boolean;
 }
 
 // ===== Deno Edge Function =====
@@ -77,6 +99,31 @@ Deno.serve(async (req) => {
   }
   const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
 
+  // Fee config del evento (Spec: odd/tasks/comercial-fees-settlement.md, S3.1).
+  // Define quién absorbe cada comisión y, por lo tanto, el monto que cobra
+  // Mercado Pago. También valida que el evento exista antes de reservar cupo.
+  const { data: feeEventData, error: feeEventError } = await supabase
+    .from('events')
+    .select('organizer_id, fee_payer, platform_fee_percent, guest_fee_percent, guest_fee_min, is_sponsored')
+    .eq('id', body.event_id)
+    .single();
+  if (feeEventError || !feeEventData) {
+    return jsonResponse({ error: `Event not found: ${body.event_id}` }, 404);
+  }
+  // El cliente sin tipar devuelve `any`; se normaliza a FeeConfig con los
+  // defaults del esquema por si algún campo llegara nulo.
+  const feeEvent = feeEventData as EventFeeRow;
+  const rawPayer = String(feeEvent.fee_payer);
+  const feePayer: FeePayer =
+    rawPayer === 'organizer' || rawPayer === 'split' ? rawPayer : 'buyer';
+  const feeConfig: FeeConfig = {
+    fee_payer: feePayer,
+    platform_fee_percent: Number(feeEvent.platform_fee_percent ?? 4),
+    guest_fee_percent: Number(feeEvent.guest_fee_percent ?? 3),
+    guest_fee_min: Number(feeEvent.guest_fee_min ?? 300),
+    is_sponsored: Boolean(feeEvent.is_sponsored),
+  };
+
   // 1. Release expired orders (libera cupo de reservas vencidas)
   const { data: releaseResult, error: releaseError } = await supabase.rpc('release_expired_orders');
   if (releaseError) {
@@ -110,7 +157,7 @@ Deno.serve(async (req) => {
   const tierStatuses = computeTierStatuses(tiers as unknown as TierStatusSource[], now);
 
   // Compute subtotal and validate that every tier is actually purchasable now.
-  let totalAmount = 0;
+  let subtotalAmount = 0;
   for (const item of body.items) {
     const tier = tiers.find((t) => t.id === item.tier_id);
     if (!tier) {
@@ -143,8 +190,15 @@ Deno.serve(async (req) => {
         409
       );
     }
-    totalAmount += tier.price * qty;
+    subtotalAmount += tier.price * qty;
   }
+
+  // Desglose de la venta paga, congelado en la orden (S3.1). Con
+  // fee_payer = 'buyer' el total sale grossed-up (total = neto / (1 - tasas)):
+  // el `amount` de la preferencia de Mercado Pago tiene que ser
+  // sale.total_amount, NO el subtotal — con el subtotal se cobra de menos y el
+  // organizador no recibe el neto intacto.
+  const sale = computePaidSale(subtotalAmount, feeConfig, DEFAULT_MP_FEE_RATE);
 
   // 3. Reserve stock atomically for each tier using reserve_tier_quota
   for (const item of body.items) {
@@ -175,10 +229,12 @@ Deno.serve(async (req) => {
       buyer_name: body.buyer_full_name,
       buyer_dni: body.buyer_dni,
       buyer_email: body.buyer_email,
-      subtotal_amount: totalAmount,
+      subtotal_amount: sale.subtotal_amount,
       discount_amount: 0,
       service_fee_amount: 0,
-      total_amount: totalAmount,
+      mp_fee_amount: sale.mp_fee_amount,
+      platform_fee_amount: sale.platform_fee_amount,
+      total_amount: sale.total_amount,
       status: 'pending',
       expires_at: reservedUntil,
       show_status_to_attendee: false,
@@ -234,7 +290,42 @@ Deno.serve(async (req) => {
   }
 
   // 6. Create Mercado Pago preference (Checkout Pro)
-  const mpAccessToken = Deno.env.get('MP_ACCESS_TOKEN');
+  //
+  // MP Split (Spec: odd/tasks/comercial-fees-settlement.md, S3.3): si el
+  // organizador del evento tiene su cuenta de Mercado Pago conectada
+  // (organizer_mp_accounts con connected = true), la preferencia se crea CON
+  // SU access_token y se le envía `marketplace_fee` con el fee de NexoPass de
+  // esta venta. Hoy ningún organizador tiene cuenta conectada (la tabla está
+  // vacía), así que este camino es INALCANZABLE en la práctica y el flujo
+  // actual queda idéntico: mismo MP_ACCESS_TOKEN y mismo cuerpo de
+  // preferencia, sin marketplace_fee.
+  //
+  // Si la lectura falla (p. ej. la migración 0012 todavía no está aplicada),
+  // se IGNORA el error y se sigue con la cuenta propia de NexoPass: mientras
+  // no haya cuentas conectadas, el flujo actual no puede romperse. Cuando se
+  // active el flujo OAuth, reevaluar si este fallback debe pasar a fail-closed.
+  let organizerMpToken: string | null = null;
+  let marketplaceFee: number | null = null;
+  const { data: mpAccountData, error: mpAccountError } = await supabase
+    .from('organizer_mp_accounts')
+    .select('access_token')
+    .eq('organizer_id', feeEvent.organizer_id)
+    .eq('connected', true)
+    .maybeSingle();
+  const mpAccount = mpAccountData as { access_token: string } | null;
+  if (mpAccountError) {
+    console.error('organizer_mp_accounts lookup error (se usa la cuenta propia):', mpAccountError);
+  } else if (mpAccount && typeof mpAccount.access_token === 'string' && mpAccount.access_token.length > 0) {
+    organizerMpToken = mpAccount.access_token;
+    // Fee de NexoPass de esta venta: EXACTAMENTE sale.platform_fee_amount,
+    // el monto congelado en la orden ($0 si el evento es sponsor, caso en el
+    // que marketplace_fee se OMITE por completo).
+    if (sale.platform_fee_amount > 0) {
+      marketplaceFee = sale.platform_fee_amount;
+    }
+  }
+
+  const mpAccessToken = organizerMpToken ?? Deno.env.get('MP_ACCESS_TOKEN');
   if (!mpAccessToken) {
     return jsonResponse({ error: 'Missing MP_ACCESS_TOKEN' }, 500);
   }
@@ -244,16 +335,34 @@ Deno.serve(async (req) => {
   // Router no matcheaba la ruta (pantalla en blanco).
   const siteUrl = (Deno.env.get('SITE_URL') ?? '').replace(/\/+$/, '');
 
+  // El total de la preferencia DEBE ser sale.total_amount (S3.1): la suma de
+  // las tandas da el subtotal, así que cuando el total es mayor (gross-up de
+  // buyer o cargo de servicio de split) se agrega una línea de diferencia.
+  // Con fee_payer = 'organizer' la diferencia es $0 y no se agrega nada.
+  const feeLineAmount = round2(sale.total_amount - sale.subtotal_amount);
+
   const mpPayload = {
-    items: body.items.map((item) => {
-      const tier = tiers.find((t) => t.id === item.tier_id)!;
-      return {
-        title: `${tier.name}`,
-        quantity: item.holder_names.length,
-        unit_price: tier.price,
-        currency_id: 'ARS',
-      };
-    }),
+    items: [
+      ...body.items.map((item) => {
+        const tier = tiers.find((t) => t.id === item.tier_id)!;
+        return {
+          title: `${tier.name}`,
+          quantity: item.holder_names.length,
+          unit_price: tier.price,
+          currency_id: 'ARS',
+        };
+      }),
+      ...(feeLineAmount > 0
+        ? [
+            {
+              title: 'Gastos de servicio y comisiones',
+              quantity: 1,
+              unit_price: feeLineAmount,
+              currency_id: 'ARS',
+            },
+          ]
+        : []),
+    ],
     external_reference: order.id,
     back_urls: {
       success: `${siteUrl}/mis-entradas`,
@@ -261,6 +370,20 @@ Deno.serve(async (req) => {
       pending: `${siteUrl}/mis-entradas?pending=1`,
     },
     notification_url: Deno.env.get('MP_WEBHOOK_URL'),
+    // MP Split (S3.3) — BLOQUE SIN PROBAR (UNTESTED): sin cuentas conectadas
+    // hoy, este camino es inalcanzable y nunca se probó contra la API real.
+    //
+    // Forma exacta usada (documentación Checkout Pro, preferencia):
+    //   "marketplace_fee": <number ARS, 2 decimales>
+    // como campo numérico a nivel RAÍZ del body de la preferencia, en la
+    // misma moneda que la preferencia (currency_id 'ARS'), creado con el
+    // access_token del ORGANIZADOR como Bearer. Mercado Pago lo descuenta del
+    // pago y lo transfiere a la cuenta de la plataforma (NexoPass).
+    // NOTA: versiones alternativas de API/SDK usan "application_fee" en
+    // Payments API (checkout custom) — CONFIRMAR la forma exacta con el
+    // humano antes de activar el flujo OAuth.
+    // Si el fee es $0 (evento sponsor) el campo se OMITE por completo.
+    ...(marketplaceFee !== null ? { marketplace_fee: marketplaceFee } : {}),
   };
 
   const mpResponse = await fetch('https://api.mercadopago.com/checkout/preferences', {
@@ -305,6 +428,9 @@ Deno.serve(async (req) => {
     init_point: mpData.init_point,
     sandbox_init_point: mpData.sandbox_init_point,
     reserved_until: reservedUntil,
-    total_amount: totalAmount,
+    total_amount: sale.total_amount,
+    subtotal_amount: sale.subtotal_amount,
+    platform_fee_amount: sale.platform_fee_amount,
+    mp_fee_amount: sale.mp_fee_amount,
   } as CreatePreferenceResponse, 200);
 });

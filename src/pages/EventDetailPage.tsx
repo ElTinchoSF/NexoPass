@@ -8,6 +8,12 @@ import {
   groupTiersBySector,
   type TierStatus,
 } from '../lib/tier-status';
+import {
+  computePaidSale,
+  DEFAULT_MP_FEE_RATE,
+  type FeeConfig,
+  type PaidSaleBreakdown,
+} from '../lib/fee-rules';
 import type { EventRecord, TicketTier } from '../types/database';
 import type { CreatePreferenceItem, CreatePreferenceRequest } from '../types/api';
 import { useAuth } from '../hooks/useAuth';
@@ -74,6 +80,27 @@ export default function EventDetailPage() {
 
   // Misma regla de activación en cadena que aplica `create-preference` (S2).
   const tierStatuses = computeTierStatuses(tiers, tierNow);
+
+  // Vista previa de costos (S3.1): mismo desglose que congela
+  // `create-preference` al crear la orden, sobre el subtotal de la selección.
+  const selectedCount = tiers.reduce((sum, tier) => sum + (quantities[tier.id] ?? 0), 0);
+  const selectionSubtotal = tiers.reduce(
+    (sum, tier) => sum + Number(tier.price) * (quantities[tier.id] ?? 0),
+    0
+  );
+  const feeConfig: FeeConfig | null = event
+    ? {
+        fee_payer: event.fee_payer,
+        platform_fee_percent: Number(event.platform_fee_percent),
+        guest_fee_percent: Number(event.guest_fee_percent),
+        guest_fee_min: Number(event.guest_fee_min),
+        is_sponsored: event.is_sponsored,
+      }
+    : null;
+  const feePreview: PaidSaleBreakdown | null =
+    selectedCount > 0 && feeConfig
+      ? computePaidSale(selectionSubtotal, feeConfig, DEFAULT_MP_FEE_RATE)
+      : null;
 
   // Cargar evento y sus tandas activas
   useEffect(() => {
@@ -199,6 +226,10 @@ export default function EventDetailPage() {
         sandbox_init_point: string;
         reserved_until: string;
         total_amount: number;
+        // Desglose congelado (S3.1), mismos campos que public.orders
+        subtotal_amount: number;
+        platform_fee_amount: number;
+        mp_fee_amount: number;
       }>('create-preference', {
         method: 'POST',
         body: request,
@@ -433,6 +464,55 @@ export default function EventDetailPage() {
           Al confirmar reservás el cupo por <strong>15 minutos</strong> y te redirigimos a Mercado
           Pago.
         </div>
+
+        {/* Vista previa de costos (S3.1): refleja lo que cobra el backend */}
+        {feePreview && (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/900 p-4 mb-3">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-400 mb-2">
+              Resumen de tu compra
+            </h3>
+            <dl className="space-y-1.5 text-sm text-slate-300">
+              <div className="flex items-baseline justify-between gap-3">
+                <dt>
+                  Subtotal ({selectedCount} entrada{selectedCount === 1 ? '' : 's'})
+                </dt>
+                <dd>${feePreview.subtotal_amount.toFixed(2)}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <dt>Comisión NexoPass</dt>
+                <dd className={event.is_sponsored ? 'text-emerald-400' : undefined}>
+                  ${feePreview.platform_fee_amount.toFixed(2)}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <dt>Comisión Mercado Pago estimada</dt>
+                <dd>${feePreview.mp_fee_amount.toFixed(2)}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 border-t border-slate-800 pt-2 text-slate-100 font-semibold">
+                <dt>Total a pagar</dt>
+                <dd className="text-indigo-300">${feePreview.total_amount.toFixed(2)}</dd>
+              </div>
+            </dl>
+            {event.is_sponsored && (
+              <p className="text-xs text-emerald-400 mt-2">
+                Evento Sponsor NexoPass: la comisión de plataforma está bonificada ($0). La comisión
+                de Mercado Pago se aplica igual.
+              </p>
+            )}
+            {event.fee_payer === 'organizer' && (
+              <p className="text-xs text-slate-400 mt-2">
+                Las comisiones las absorbe el organizador: el total es el precio de tus entradas.
+              </p>
+            )}
+            {event.fee_payer === 'split' && (
+              <p className="text-xs text-slate-400 mt-2">
+                El cargo de servicio de la plataforma está en el total; la comisión de Mercado Pago
+                la absorbe el organizador.
+              </p>
+            )}
+          </div>
+        )}
+
         {formError && <p className="text-sm text-red-600 mb-2">{formError}</p>}
         {statusMessage && <p className="text-sm text-green-700 mb-2">{statusMessage}</p>}
         <button
