@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, Copy, QrCode } from 'lucide-react';
+import { QRCodeCanvas } from 'qrcode.react';
 import { supabase } from '../lib/supabase';
 import { absoluteUrl } from '../lib/basename';
 import { insertRow, updateRow, withRowType } from '../lib/query-result';
@@ -10,6 +11,13 @@ import {
   groupTiersBySector,
   type TierStatus,
 } from '../lib/tier-status';
+import {
+  cheapestPaidTierPrice,
+  computePaidSale,
+  DEFAULT_MP_FEE_RATE,
+  guestFeePerQr,
+  type FeeConfig,
+} from '../lib/fee-rules';
 import { useAuth } from '../hooks/useAuth';
 import TicketCard from '../components/TicketCard';
 import type {
@@ -17,6 +25,7 @@ import type {
   EventStatus,
   OrderRecord,
   Profile,
+  SettlementStatus,
   SpecialGuestPerks,
   TicketCategory,
   TicketRecord,
@@ -83,6 +92,40 @@ interface TeamFormState {
   staff_role: StaffRole;
 }
 
+/** Método de pago de una venta en puerta (S4: cash / door_transfer). */
+type DoorSaleMethod = 'cash' | 'door_transfer';
+
+interface DoorSaleFormState {
+  tier_id: string;
+  quantity: string;
+  payment_method: DoorSaleMethod;
+  holder_full_name: string;
+  buyer_email: string;
+  buyer_dni: string;
+  mark_used: boolean;
+}
+
+/** Entrada devuelta por la Edge Function `door-sale` (incluye el QR firmado). */
+interface DoorSaleTicketResult {
+  id: string;
+  holder_full_name: string;
+  qr_token: string;
+  qr_signature: string;
+  status: string;
+}
+
+interface DoorSaleResult {
+  order_id: string;
+  payment_method: DoorSaleMethod;
+  // Desglose congelado de la venta (S2/S3.1), mismos campos que public.orders
+  subtotal_amount: number;
+  platform_fee_amount: number;
+  mp_fee_amount: number;
+  total_amount: number;
+  mark_used: boolean;
+  tickets: DoorSaleTicketResult[];
+}
+
 interface RowFeedback {
   ticketId: string;
   kind: 'ok' | 'error';
@@ -122,6 +165,13 @@ const TIER_STATUS_BADGE: Record<TierStatus, string> = {
   finalized: 'bg-amber-100 text-amber-700',
 };
 
+/** Estado de liquidación del evento → chip (solo lectura; lo gestiona /admin). */
+const SETTLEMENT_BADGE: Record<SettlementStatus, string> = {
+  pending: 'bg-amber-100 text-amber-700',
+  paid: 'bg-green-100 text-green-700',
+  waived: 'bg-gray-100 text-gray-600',
+};
+
 const emptyGuestForm: GuestFormState = {
   holder_full_name: '',
   category: 'guest',
@@ -133,6 +183,17 @@ const emptyGuestForm: GuestFormState = {
 const emptyTeamForm: TeamFormState = {
   email: '',
   staff_role: 'co_organizer',
+};
+
+// T6 — venta en puerta / efectivo (Spec: odd/tasks/comercial-fees-settlement.md, S4)
+const emptyDoorSaleForm: DoorSaleFormState = {
+  tier_id: '',
+  quantity: '1',
+  payment_method: 'cash',
+  holder_full_name: 'Asistente en puerta',
+  buyer_email: '',
+  buyer_dni: '',
+  mark_used: false,
 };
 
 const TABS: Array<{ key: TabKey; label: string }> = [
@@ -207,6 +268,21 @@ function eventStatusBadge(status: EventStatus): string {
   }
 }
 
+/**
+ * Config de fees del evento para el helper compartido `fee-rules` (S2/S3).
+ * Se usa para congelar el cargo de los QR de invitado al emitirlos (S2) y
+ * para estimar el ahorro del evento sponsor en el resumen de liquidación (S5).
+ */
+function eventFeeConfig(event: EventRecord): FeeConfig {
+  return {
+    fee_payer: event.fee_payer,
+    platform_fee_percent: Number(event.platform_fee_percent),
+    guest_fee_percent: Number(event.guest_fee_percent),
+    guest_fee_min: Number(event.guest_fee_min),
+    is_sponsored: event.is_sponsored,
+  };
+}
+
 export default function OrganizerDashboardPage() {
   const { user, globalRole, loading: authLoading } = useAuth();
   const userId = user?.id ?? null;
@@ -277,6 +353,13 @@ export default function OrganizerDashboardPage() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+
+  // T6 — venta en puerta / efectivo (Spec: odd/tasks/comercial-fees-settlement.md, S4)
+  const [showDoorSale, setShowDoorSale] = useState(false);
+  const [doorSaleForm, setDoorSaleForm] = useState<DoorSaleFormState>(emptyDoorSaleForm);
+  const [doorSaleError, setDoorSaleError] = useState<string | null>(null);
+  const [doorSaleSaving, setDoorSaleSaving] = useState(false);
+  const [doorSaleResult, setDoorSaleResult] = useState<DoorSaleResult | null>(null);
 
   const loadEvents = useCallback(async () => {
     if (!userId) return;
@@ -411,13 +494,20 @@ export default function OrganizerDashboardPage() {
   // S1 — selección de evento
   // ---------------------------------------------------------------------------
 
-  const coOrganizerEventIds = new Set(
-    memberships.filter((m) => m.staff_role === 'co_organizer').map((m) => m.event_id)
+  // Eventos donde el usuario es staff con permiso de gestión. Incluye
+  // `collaborator`: el S4 habilita la venta en puerta para ese rol dentro de
+  // /organizador, y sin ver el evento no podría llegar al panel. Los permisos
+  // de escritura siguen gobernados por RLS (`can_manage_event`); esto solo
+  // decide qué filas se muestran.
+  const managedStaffEventIds = new Set(
+    memberships
+      .filter((m) => m.staff_role === 'co_organizer' || m.staff_role === 'collaborator')
+      .map((m) => m.event_id)
   );
   const visibleEvents =
     globalRole === 'admin'
       ? events
-      : events.filter((e) => e.created_by === userId || coOrganizerEventIds.has(e.id));
+      : events.filter((e) => e.created_by === userId || managedStaffEventIds.has(e.id));
 
   const handleSelectEvent = (event: EventRecord) => {
     setSelectedEvent(event);
@@ -740,6 +830,13 @@ export default function OrganizerDashboardPage() {
       category: guestForm.category,
       status: 'valid',
       show_status_to_attendee: false,
+      // S2 — congelar el cargo del QR al momento de emitirlo: si después
+      // cambian los porcentajes o la tanda paga más barata, el resumen de
+      // liquidación no se altera. $0 si el evento es sponsor (helper).
+      platform_fee_amount: guestFeePerQr(
+        eventFeeConfig(selectedEvent),
+        cheapestPaidTierPrice(tiers.filter((t) => Number(t.price) > 0))
+      ),
     };
     if (guestForm.category === 'special_guest') {
       const perks: SpecialGuestPerks = {
@@ -914,6 +1011,106 @@ export default function OrganizerDashboardPage() {
   };
 
   // ---------------------------------------------------------------------------
+  // T6 — venta en puerta / efectivo (Spec: odd/tasks/comercial-fees-settlement.md, S4)
+  // ---------------------------------------------------------------------------
+
+  // Puede registrar ventas en puerta: admin, el organizador del evento y los
+  // miembros del equipo con rol co_organizer / collaborator (bar_staff es rol
+  // de buffet y no vende). Mismo criterio que la autorización de la Edge
+  // Function door-sale; el backend vuelve a verificarlo con el JWT.
+  const canSellAtDoor = Boolean(
+    selectedEvent &&
+      (globalRole === 'admin' ||
+        selectedEvent.created_by === userId ||
+        memberships.some(
+          (m) =>
+            m.event_id === selectedEvent.id &&
+            (m.staff_role === 'co_organizer' || m.staff_role === 'collaborator')
+        ))
+  );
+
+  // Tandas con disponibilidad para el selector de venta en puerta.
+  const doorSaleTiers = tiers.filter((t) => t.quota - t.sold_count - t.reserved_count > 0);
+
+  const handleDoorSale = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedEvent) return;
+    setDoorSaleError(null);
+
+    const quantity = Number(doorSaleForm.quantity);
+    const tier = tiers.find((t) => t.id === doorSaleForm.tier_id);
+    if (!tier) {
+      setDoorSaleError('Seleccioná la tanda de la venta.');
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      setDoorSaleError('Ingresá una cantidad válida (un entero mayor a 0).');
+      return;
+    }
+    const available = tier.quota - tier.sold_count - tier.reserved_count;
+    if (quantity > available) {
+      setDoorSaleError(
+        `La tanda "${tier.name}" no tiene stock suficiente: quedan ${available} entrada(s).`
+      );
+      return;
+    }
+
+    setDoorSaleSaving(true);
+    try {
+      const { data, error } = await supabase.functions.invoke<DoorSaleResult>('door-sale', {
+        method: 'POST',
+        body: {
+          event_id: selectedEvent.id,
+          tier_id: tier.id,
+          quantity,
+          payment_method: doorSaleForm.payment_method,
+          holder_full_name: doorSaleForm.holder_full_name.trim() || 'Asistente en puerta',
+          buyer_email: doorSaleForm.buyer_email.trim(),
+          buyer_dni: doorSaleForm.buyer_dni.trim(),
+          mark_used: doorSaleForm.mark_used,
+        },
+      });
+
+      if (error) {
+        // Detalle real de la Edge Function (`detail` / `error` del JSON), con el
+        // mismo criterio que describeWriteError para errores de PostgREST.
+        let described = describeWriteError({ message: error.message });
+        const ctx = (error as { context?: Response }).context;
+        if (ctx && typeof ctx.json === 'function') {
+          try {
+            const bodyError = (await ctx.json()) as {
+              error?: string;
+              detail?: string;
+              code?: string;
+              message?: string;
+              details?: string;
+            };
+            described = describeWriteError({
+              message: bodyError.error ?? bodyError.message,
+              details: bodyError.detail ?? bodyError.details,
+              code: bodyError.code,
+            });
+          } catch {
+            /* respuesta no JSON: nos quedamos con error.message */
+          }
+        }
+        setDoorSaleError(`No se pudo registrar la venta en puerta. ${described}`);
+        return;
+      }
+      if (!data) {
+        setDoorSaleError('No se pudo registrar la venta en puerta. Sin respuesta del servidor.');
+        return;
+      }
+      setDoorSaleResult(data);
+      // Refrescar tandas (stock), entradas y órdenes: el resumen de liquidación
+      // se recalcula con los valores congelados recién escritos.
+      await Promise.all([loadTiers(), loadTickets(), loadOrders()]);
+    } finally {
+      setDoorSaleSaving(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
   // S7 — cierre / CSV
   // ---------------------------------------------------------------------------
 
@@ -932,6 +1129,59 @@ export default function OrganizerDashboardPage() {
   const recaudacionBruta = orders
     .filter((o) => o.status === 'paid')
     .reduce((sum, o) => sum + Number(o.total_amount), 0);
+
+  // T8 — Resumen de liquidación (Spec: odd/tasks/comercial-fees-settlement.md, S5).
+  // Solo lectura: el estado de liquidación lo gestiona /admin, esta tarjeta no
+  // lo cambia. Todos los montos salen de los valores CONGELADOS en orders /
+  // tickets al momento de la venta (S2), nunca se recalculan con precios nuevos.
+  const paidOrders = orders.filter((o) => o.status === 'paid');
+  const recaudacionOnline = paidOrders
+    .filter((o) => o.payment_method === 'mercadopago')
+    .reduce((sum, o) => sum + Number(o.total_amount), 0);
+  const recaudacionPuerta = paidOrders
+    .filter((o) => o.payment_method === 'cash' || o.payment_method === 'door_transfer')
+    .reduce((sum, o) => sum + Number(o.total_amount), 0);
+  const comisionMpEstimada = paidOrders.reduce((sum, o) => sum + Number(o.mp_fee_amount), 0);
+  const feeNexoPassEntradas = paidOrders.reduce(
+    (sum, o) => sum + Number(o.platform_fee_amount),
+    0
+  );
+  const invitadosEmitidos = tickets.filter(
+    (t) =>
+      (t.category === 'guest' || t.category === 'special_guest') &&
+      (t.status === 'valid' || t.status === 'used')
+  );
+  const cargoInvitados = invitadosEmitidos.reduce(
+    (sum, t) => sum + Number(t.platform_fee_amount),
+    0
+  );
+  const totalNexoPass = feeNexoPassEntradas + cargoInvitados;
+
+  // Ahorro estimado del sponsor: lo que se habría cobrado sin is_sponsored,
+  // recomputando cada venta congelada con la MISMA regla (computePaidSale /
+  // guestFeePerQr) pero con is_sponsored = false. Solo aplica cuando el evento
+  // es sponsor (si no, los congelados ya traen los fees reales).
+  const cfgSinSponsor: FeeConfig | null =
+    selectedEvent && selectedEvent.is_sponsored
+      ? { ...eventFeeConfig(selectedEvent), is_sponsored: false }
+      : null;
+  const ahorroEstimado = cfgSinSponsor
+    ? paidOrders.reduce(
+        (sum, o) =>
+          sum +
+          computePaidSale(
+            Number(o.subtotal_amount) || 0,
+            cfgSinSponsor,
+            o.payment_method === 'mercadopago' ? DEFAULT_MP_FEE_RATE : 0
+          ).platform_fee_amount,
+        0
+      ) +
+      invitadosEmitidos.length *
+        guestFeePerQr(
+          cfgSinSponsor,
+          cheapestPaidTierPrice(tiers.filter((t) => Number(t.price) > 0))
+        )
+    : 0;
 
   const handleExportCsv = () => {
     if (!selectedEvent) return;
@@ -2170,6 +2420,220 @@ export default function OrganizerDashboardPage() {
           {/* S7 — Cierre / CSV */}
           {tab === 'cierre' && (
             <div className="space-y-4">
+              {/* T6 — Venta en puerta / Efectivo (Spec: odd/tasks/comercial-fees-settlement.md, S4) */}
+              {canSellAtDoor && (
+                <div className="border border-gray-200 rounded-xl p-4 bg-white space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-semibold text-gray-800">
+                        Venta en puerta / Efectivo
+                      </h3>
+                      <p className="text-sm text-gray-600">
+                        Registrá la venta del momento: descuenta cupo, genera el QR al instante y
+                        congela su cargo de plataforma.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDoorSale((prev) => !prev);
+                        setDoorSaleError(null);
+                      }}
+                      className="px-4 py-2.5 bg-emerald-600 text-white rounded-lg font-semibold hover:bg-emerald-700 transition-colors"
+                    >
+                      {showDoorSale ? 'Cerrar' : 'Nueva venta en puerta'}
+                    </button>
+                  </div>
+
+                  {showDoorSale && (
+                    <form
+                      onSubmit={handleDoorSale}
+                      className="border border-gray-200 rounded-xl p-4 bg-gray-50 space-y-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="door-tier"
+                            className="block text-sm font-medium text-gray-700 mb-1"
+                          >
+                            Tanda *
+                          </label>
+                          <select
+                            id="door-tier"
+                            value={doorSaleForm.tier_id}
+                            onChange={(e) =>
+                              setDoorSaleForm((prev) => ({ ...prev, tier_id: e.target.value }))
+                            }
+                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                          >
+                            <option value="">Seleccioná una tanda</option>
+                            {doorSaleTiers.map((tier) => (
+                              <option key={tier.id} value={tier.id}>
+                                {tier.name} — ${tier.price} ({
+                                  tier.quota - tier.sold_count - tier.reserved_count
+                                }{' '}
+                                disponibles)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="door-quantity"
+                            className="block text-sm font-medium text-gray-700 mb-1"
+                          >
+                            Cantidad *
+                          </label>
+                          <input
+                            id="door-quantity"
+                            type="number"
+                            min={1}
+                            value={doorSaleForm.quantity}
+                            onChange={(e) =>
+                              setDoorSaleForm((prev) => ({ ...prev, quantity: e.target.value }))
+                            }
+                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="door-method"
+                            className="block text-sm font-medium text-gray-700 mb-1"
+                          >
+                            Método de pago *
+                          </label>
+                          <select
+                            id="door-method"
+                            value={doorSaleForm.payment_method}
+                            onChange={(e) =>
+                              setDoorSaleForm((prev) => ({
+                                ...prev,
+                                payment_method: e.target.value as DoorSaleMethod,
+                              }))
+                            }
+                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                          >
+                            <option value="cash">Efectivo</option>
+                            <option value="door_transfer">Transferencia en puerta</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="door-holder"
+                            className="block text-sm font-medium text-gray-700 mb-1"
+                          >
+                            Nombre del asistente
+                          </label>
+                          <input
+                            id="door-holder"
+                            type="text"
+                            value={doorSaleForm.holder_full_name}
+                            placeholder="Asistente en puerta"
+                            onChange={(e) =>
+                              setDoorSaleForm((prev) => ({
+                                ...prev,
+                                holder_full_name: e.target.value,
+                              }))
+                            }
+                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="door-email"
+                            className="block text-sm font-medium text-gray-700 mb-1"
+                          >
+                            Email (opcional)
+                          </label>
+                          <input
+                            id="door-email"
+                            type="email"
+                            value={doorSaleForm.buyer_email}
+                            onChange={(e) =>
+                              setDoorSaleForm((prev) => ({ ...prev, buyer_email: e.target.value }))
+                            }
+                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="door-dni"
+                            className="block text-sm font-medium text-gray-700 mb-1"
+                          >
+                            DNI (opcional)
+                          </label>
+                          <input
+                            id="door-dni"
+                            type="text"
+                            value={doorSaleForm.buyer_dni}
+                            onChange={(e) =>
+                              setDoorSaleForm((prev) => ({ ...prev, buyer_dni: e.target.value }))
+                            }
+                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-sm text-gray-700 sm:col-span-2">
+                          <input
+                            type="checkbox"
+                            checked={doorSaleForm.mark_used}
+                            onChange={(e) =>
+                              setDoorSaleForm((prev) => ({ ...prev, mark_used: e.target.checked }))
+                            }
+                          />
+                          Marcar como ingresada ahora
+                        </label>
+                      </div>
+                      {doorSaleTiers.length === 0 && (
+                        <p className="text-sm text-gray-600">
+                          No hay tandas con disponibilidad para vender.
+                        </p>
+                      )}
+                      {doorSaleError && <p className="text-sm text-red-600">{doorSaleError}</p>}
+                      <button
+                        type="submit"
+                        disabled={doorSaleSaving || doorSaleTiers.length === 0}
+                        className="px-4 py-2.5 bg-emerald-600 text-white rounded-lg font-semibold disabled:opacity-60"
+                      >
+                        {doorSaleSaving ? 'Registrando…' : 'Registrar venta en puerta'}
+                      </button>
+                    </form>
+                  )}
+
+                  {doorSaleResult && (
+                    <div className="border border-green-200 bg-green-50 rounded-xl p-4 space-y-3">
+                      <p className="text-sm font-semibold text-green-700">
+                        ¡Venta registrada! Total: $
+                        {Number(doorSaleResult.total_amount).toLocaleString('es-AR')} · Orden{' '}
+                        {doorSaleResult.order_id}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {doorSaleResult.tickets.map((ticket) => (
+                          <div
+                            key={ticket.id}
+                            className="border border-gray-200 rounded-lg p-3 bg-white flex items-center gap-3"
+                          >
+                            <QRCodeCanvas
+                              value={JSON.stringify({ t: ticket.qr_token, s: ticket.qr_signature })}
+                              size={96}
+                            />
+                            <div>
+                              <p className="text-sm font-semibold text-gray-800">
+                                {ticket.holder_full_name}
+                              </p>
+                              <p className="text-xs text-gray-500">
+                                {ticket.status === 'used'
+                                  ? 'Ingresada ahora'
+                                  : 'Escaneá el QR en la puerta'}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {ordersLoading ? (
                 <p className="text-sm text-gray-500">Cargando datos de cierre…</p>
               ) : (
@@ -2199,6 +2663,87 @@ export default function OrganizerDashboardPage() {
                     <p className="text-2xl font-bold text-gray-800">
                       ${recaudacionBruta.toLocaleString('es-AR')}
                     </p>
+                  </div>
+                </div>
+              )}
+
+              {/* T8 — Resumen de liquidación (Spec: odd/tasks/comercial-fees-settlement.md, S5) */}
+              {!ordersLoading && (
+                <div className="border border-gray-200 rounded-xl p-4 bg-white space-y-3">
+                  <h3 className="text-base font-semibold text-gray-800">
+                    Resumen de liquidación
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <p className="text-xs uppercase text-gray-500 font-semibold">
+                        Recaudación bruta online (MP)
+                      </p>
+                      <p className="text-2xl font-bold text-gray-800">
+                        ${recaudacionOnline.toLocaleString('es-AR')}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs uppercase text-gray-500 font-semibold">
+                        Recaudación en puerta (Efectivo/Transferencia)
+                      </p>
+                      <p className="text-2xl font-bold text-gray-800">
+                        ${recaudacionPuerta.toLocaleString('es-AR')}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs uppercase text-gray-500 font-semibold">
+                        Comisión Mercado Pago estimada
+                      </p>
+                      <p className="text-2xl font-bold text-gray-800">
+                        ${comisionMpEstimada.toLocaleString('es-AR')}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs uppercase text-gray-500 font-semibold">
+                        Fee NexoPass (entradas pagas + efectivo)
+                      </p>
+                      <p className="text-2xl font-bold text-gray-800">
+                        ${feeNexoPassEntradas.toLocaleString('es-AR')}
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <p className="text-xs uppercase text-gray-500 font-semibold">
+                        QR de Invitados / Especiales emitidos
+                      </p>
+                      <p className="text-2xl font-bold text-gray-800">
+                        {invitadosEmitidos.length} · cargo acumulado ${cargoInvitados.toLocaleString('es-AR')}
+                      </p>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-xs uppercase text-gray-500 font-semibold">
+                      Total a pagar a NexoPass
+                    </p>
+                    {selectedEvent.is_sponsored ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-green-100 px-3 py-1 text-sm font-semibold text-green-700">
+                          Bonificado — Sponsor NexoPass ($0)
+                        </span>
+                        <p className="text-sm text-gray-600">
+                          Ahorro estimado: ${ahorroEstimado.toLocaleString('es-AR')}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-2xl font-bold text-gray-800">
+                        ${totalNexoPass.toLocaleString('es-AR')}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs uppercase text-gray-500 font-semibold">
+                      Estado de liquidación
+                    </p>
+                    <span
+                      className={`text-xs font-semibold px-2 py-1 rounded uppercase ${SETTLEMENT_BADGE[selectedEvent.settlement_status]}`}
+                    >
+                      {selectedEvent.settlement_status}
+                    </span>
+                    <p className="text-xs text-gray-500">Lo gestiona el panel de administración.</p>
                   </div>
                 </div>
               )}
