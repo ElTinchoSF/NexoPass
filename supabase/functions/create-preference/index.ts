@@ -99,6 +99,26 @@ Deno.serve(async (req) => {
   }
   const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
 
+  // `orders.user_id` sale SIEMPRE del JWT del request, nunca del body: el body
+  // lo controla el cliente y aceptarlo seria falsificar la identidad.
+  // Sin Authorization, o con un JWT anónimo/inválido/expirado, queda null y la
+  // compra de invitados sigue funcionando igual (nunca se rechaza por esto).
+  let buyerUserId: string | null = null;
+  const authHeader = req.headers.get('Authorization');
+  if (authHeader?.startsWith('Bearer ')) {
+    try {
+      const { data: authData, error: authError } = await supabase.auth.getUser(
+        authHeader.slice('Bearer '.length)
+      );
+      if (!authError && authData?.user?.id) {
+        buyerUserId = authData.user.id;
+      }
+    } catch {
+      // Un fallo de GoTrue no debe impedir la compra: se deja user_id en null.
+      buyerUserId = null;
+    }
+  }
+
   // Fee config del evento (Spec: odd/tasks/comercial-fees-settlement.md, S3.1).
   // Define quién absorbe cada comisión y, por lo tanto, el monto que cobra
   // Mercado Pago. También valida que el evento exista antes de reservar cupo.
@@ -226,6 +246,7 @@ Deno.serve(async (req) => {
     .from('orders')
     .insert({
       event_id: body.event_id,
+      user_id: buyerUserId,
       buyer_name: body.buyer_full_name,
       buyer_dni: body.buyer_dni,
       buyer_email: body.buyer_email,
