@@ -135,7 +135,7 @@ export default function MyTicketsPage() {
 
     (async () => {
       const { data: userOrders, error: ordersError } = await withRowType<{ id: string }[]>(
-        supabase.from('orders').select('id').eq('buyer_user_id', user.id)
+        supabase.from('orders').select('id').eq('user_id', user.id)
       );
       if (cancelled || ordersError || !userOrders || userOrders.length === 0) return;
 

@@ -38,8 +38,10 @@ export interface Profile {
   updated_at: string;
 }
 
+/** Alineado 1:1 con `public.events` (`0001` + `0003` + `0011`). */
 export interface EventRecord {
   id: string;
+  organizer_id: string;
   slug: string;
   title: string;
   description: string | null;
@@ -49,6 +51,7 @@ export interface EventRecord {
   ends_at: string;
   total_capacity: number;
   status: EventStatus;
+  is_published: boolean;
   mp_mode: MpPaymentMode;
   service_fee_percent: number;
   fee_paid_by_attendee: boolean;
@@ -81,11 +84,18 @@ export interface TicketTier {
   auto_advance: boolean;
 }
 
+/**
+ * Alineado 1:1 con `public.orders`. Los campos que existían acá y no en la DB
+ * (`buyer_user_id`, `buyer_full_name`, `reserved_until`, `mp_status_detail`,
+ * `status_reason`) fueron removidos: `buyer_full_name` y `reserved_until`
+ * siguen existiendo pero en el contrato de `src/types/api.ts` (request/response
+ * de create-preference), que es donde corresponde.
+ */
 export interface OrderRecord {
   id: string;
   event_id: string;
-  buyer_user_id: string | null;
-  buyer_full_name: string;
+  user_id: string | null;
+  buyer_name: string;
   buyer_email: string;
   buyer_dni: string;
   subtotal_amount: number;
@@ -97,11 +107,9 @@ export interface OrderRecord {
   total_amount: number;
   status: OrderStatus;
   show_status_to_attendee: boolean;
-  status_reason: string | null;
+  expires_at: string | null;
   mp_preference_id: string | null;
   mp_payment_id: string | null;
-  mp_status_detail: string | null;
-  reserved_until: string | null;
   promoter_id: string | null;
   promo_code_id: string | null;
   created_at: string;
