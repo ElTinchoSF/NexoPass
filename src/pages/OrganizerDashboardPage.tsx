@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, Copy, QrCode } from 'lucide-react';
+import { Check, ChevronDown, Copy, QrCode } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { supabase } from '../lib/supabase';
 import { absoluteUrl } from '../lib/basename';
@@ -16,6 +16,7 @@ import {
   computePaidSale,
   DEFAULT_MP_FEE_RATE,
   guestFeePerQr,
+  round2,
   type FeeConfig,
 } from '../lib/fee-rules';
 import { useAuth } from '../hooks/useAuth';
@@ -23,6 +24,7 @@ import TicketCard from '../components/TicketCard';
 import type {
   EventRecord,
   EventStatus,
+  FeePayer,
   OrderRecord,
   Profile,
   SettlementStatus,
@@ -63,6 +65,8 @@ interface EventFormState {
   total_capacity: string;
   status: EventStatus;
   has_buffet_module: boolean;
+  /** Quién absorbe los fees en las ventas online del evento (`events.fee_payer`). */
+  fee_payer: EventFeePayer;
 }
 
 interface TierFormState {
@@ -138,6 +142,25 @@ interface RowFeedback {
  * conectó Mercado Pago, 1 fila si tiene cuenta. Nunca incluye `access_token` ni
  * `refresh_token`: la RPC es SECURITY DEFINER y solo expone estos dos campos.
  */
+/**
+ * Tasas globales de `public.platform_settings` (singleton id = 1, migración 0015).
+ * El `Database` de `src/types/database.ts` todavía no declara esta tabla (y este
+ * repo no permite tocar `src/types/*`), así que la fila se tipa acá y se lee con
+ * `withRowType`, igual que el resto de los SELECT.
+ */
+interface PlatformSettingsRow {
+  mp_fee_rate: number | string;
+  service_fee_rate: number | string;
+}
+
+/** Tasas vigentes ya normalizadas a número (fracción: 0.0777 = 7,77%). */
+interface PlatformRates {
+  /** `platform_settings.mp_fee_rate` — comisión de MP usada para estimar. */
+  mpFeeRate: number;
+  /** `platform_settings.service_fee_rate` — fee NexoPass, en fracción. */
+  serviceFeeRate: number;
+}
+
 interface MpConnectionRow {
   connected: boolean;
   mp_user_id: string | null;
@@ -154,6 +177,41 @@ const emptyEventForm: EventFormState = {
   total_capacity: '',
   status: 'draft',
   has_buffet_module: false,
+  fee_payer: 'buyer',
+};
+
+/** Los dos valores que el organizador puede elegir para `events.fee_payer`. */
+type EventFeePayer = Extract<FeePayer, 'buyer' | 'organizer'>;
+
+const FEE_PAYER_OPTIONS: ReadonlyArray<{ value: EventFeePayer; label: string }> = [
+  {
+    value: 'buyer',
+    label: 'El comprador paga el recargo y el organizador recibe el valor base completo de la entrada',
+  },
+  {
+    value: 'organizer',
+    label: 'El comprador paga el precio nominal de la entrada y se descuenta de lo que recibe el organizador',
+  },
+];
+
+/** Tasas de referencia de MP para la tabla comparativa (S3): al instante vs. 18 días. */
+const MP_RATE_INSTANT_REFERENCE = 0.0777;
+const MP_RATE_18_DAYS_REFERENCE = 0.0419;
+
+/** Ejemplo numérico fijo de la vista previa de fees (S2). */
+const FEE_PREVIEW_EXAMPLE_PRICE = 10000;
+
+/**
+ * Defaults de arranque / fallback si `platform_settings` no se puede leer:
+ * exactamente los defaults de la migración 0015. El CHECK de la tabla garantiza
+ * `service_fee_rate` entre 0.03 y 0.05; acá se vuelve a acotar por las dudas.
+ */
+const DEFAULT_SERVICE_FEE_RATE = 0.03;
+const SERVICE_FEE_RATE_MIN = 0.03;
+const SERVICE_FEE_RATE_MAX = 0.05;
+const DEFAULT_PLATFORM_RATES: PlatformRates = {
+  mpFeeRate: DEFAULT_MP_FEE_RATE,
+  serviceFeeRate: DEFAULT_SERVICE_FEE_RATE,
 };
 
 const emptyTierForm: TierFormState = {
@@ -318,6 +376,27 @@ function escapeCsv(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
+/** Pesos argentinos sin decimales: 10000 -> "$10.000". */
+const formatArs = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 });
+function formatPesos(amount: number): string {
+  return `$${formatArs.format(amount)}`;
+}
+
+/** Fracción a porcentaje con coma decimal: 0.0777 -> "7,77%". */
+function formatRatePercent(rate: number): string {
+  return `${(rate * 100).toLocaleString('es-AR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}%`;
+}
+
+/** Acota una fracción leída de la DB al rango [min, max]; devuelve null si no es usable. */
+function readRate(value: unknown, min: number, max: number): number | null {
+  const parsed = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) return null;
+  return parsed;
+}
+
 function eventStatusBadge(status: EventStatus): string {
   switch (status) {
     case 'draft':
@@ -336,18 +415,89 @@ function eventStatusBadge(status: EventStatus): string {
 }
 
 /**
- * Config de fees del evento para el helper compartido `fee-rules` (S2/S3).
- * Se usa para congelar el cargo de los QR de invitado al emitirlos (S2) y
- * para estimar el ahorro del evento sponsor en el resumen de liquidación (S5).
+ * Config de fees del evento para el helper compartido `fee-rules`.
+ *
+ * El fee NexoPass ya NO sale de `events.platform_fee_percent` (obsoleto para
+ * precios): sale de `platform_settings.service_fee_rate`, que es global, y se
+ * expresa como porcentaje (3 = 3%) porque así lo espera `FeeConfig`. La misma
+ * regla rige para los QR de invitado y para el ahorro del evento sponsor.
  */
-function eventFeeConfig(event: EventRecord): FeeConfig {
+function eventFeeConfig(event: EventRecord, serviceFeeRate: number): FeeConfig {
   return {
     fee_payer: event.fee_payer,
-    platform_fee_percent: Number(event.platform_fee_percent),
+    platform_fee_percent: serviceFeeRate * 100,
     guest_fee_percent: Number(event.guest_fee_percent),
     guest_fee_min: Number(event.guest_fee_min),
     is_sponsored: event.is_sponsored,
   };
+}
+
+/**
+ * `FeeConfig` de un evento todavía no guardado en el formulario: mismo criterio
+ * que `eventFeeConfig` (fee NexoPass global, nunca `platform_fee_percent`), con
+ * los valores por defecto de la columna para un evento nuevo.
+ */
+function eventFormFeeConfig(
+  feePayer: EventFeePayer,
+  serviceFeeRate: number,
+  base: Pick<EventRecord, 'guest_fee_percent' | 'guest_fee_min' | 'is_sponsored'> | null
+): FeeConfig {
+  return {
+    fee_payer: feePayer,
+    platform_fee_percent: serviceFeeRate * 100,
+    guest_fee_percent: base ? Number(base.guest_fee_percent) : 0,
+    guest_fee_min: base ? Number(base.guest_fee_min) : 0,
+    is_sponsored: base ? base.is_sponsored : false,
+  };
+}
+
+/**
+ * Desglose del ejemplo de $10.000 con `computePaidSale`, la MISMA función que
+ * usa el checkout, para que la vista previa nunca se desvíe de lo que se cobra.
+ */
+function buildFeePreview(cfg: FeeConfig, mpFeeRate: number) {
+  const sale = computePaidSale(FEE_PREVIEW_EXAMPLE_PRICE, cfg, mpFeeRate);
+  return {
+    buyerPays: sale.total_amount,
+    mpFee: sale.mp_fee_amount,
+    nexoPassFee: sale.platform_fee_amount,
+    organizerNet: sale.organizer_net,
+  };
+}
+
+/** Fila de la tabla comparativa de plazos de acreditación (S3). */
+interface AccrualComparisonRow {
+  key: 'instant' | '18days';
+  label: string;
+  mpRate: number;
+  serviceRate: number;
+  totalRate: number;
+  organizerNet: number;
+}
+
+/**
+ * Tabla comparativa: los montos se derivan del `service_fee_rate` vigente y de
+ * las dos tasas de referencia de MP (al instante / 18 días). Cada importe pasa
+ * por `round2`, igual que `computePaidSale` en modo `organizer`.
+ */
+function buildAccrualComparison(serviceFeeRate: number): AccrualComparisonRow[] {
+  const makeRow = (key: AccrualComparisonRow['key'], label: string, mpRate: number) => {
+    // Mismo criterio de redondeo que `computePaidSale` en modo `organizer`.
+    const mpFee = round2(FEE_PREVIEW_EXAMPLE_PRICE * mpRate);
+    const nexoPassFee = round2((FEE_PREVIEW_EXAMPLE_PRICE * serviceFeeRate) / 100);
+    return {
+      key,
+      label,
+      mpRate,
+      serviceRate: serviceFeeRate,
+      totalRate: mpRate + serviceFeeRate,
+      organizerNet: round2(FEE_PREVIEW_EXAMPLE_PRICE - mpFee - nexoPassFee),
+    };
+  };
+  return [
+    makeRow('instant', 'Al instante', MP_RATE_INSTANT_REFERENCE),
+    makeRow('18days', '18 días', MP_RATE_18_DAYS_REFERENCE),
+  ];
 }
 
 export default function OrganizerDashboardPage() {
@@ -369,6 +519,18 @@ export default function OrganizerDashboardPage() {
   const [eventForm, setEventForm] = useState<EventFormState>(emptyEventForm);
   const [eventFormError, setEventFormError] = useState<string | null>(null);
   const [eventFormSaving, setEventFormSaving] = useState(false);
+
+  // Tasas globales configuradas por /admin en `platform_settings` (0015). Se
+  // leen UNA sola vez por montaje y las comparten la vista previa del evento, la
+  // tabla de acreditación, la config de fees de los QR de invitado y el Resumen
+  // de liquidación. Arrancan con los defaults de la migración para que nada
+  // muestre un número inventado mientras la consulta está en curso.
+  const [platformRates, setPlatformRates] = useState<PlatformRates>(DEFAULT_PLATFORM_RATES);
+  const [platformRatesLoading, setPlatformRatesLoading] = useState(true);
+  /** Falló la LECTURA de `platform_settings`: se usan los defaults de la migración. */
+  const [platformRatesError, setPlatformRatesError] = useState<string | null>(null);
+  /** Bloque "¿Cuándo recibo el dinero?" (S3): plegable, abierto la primera vez. */
+  const [showAccrualInfo, setShowAccrualInfo] = useState(true);
 
   // S3 — tandas
   const [tiers, setTiers] = useState<TicketTier[]>([]);
@@ -438,6 +600,39 @@ export default function OrganizerDashboardPage() {
   /** Aviso de resultado: retorno del redirect (`?mp=…`) o conectar/desconectar. */
   const [mpNotice, setMpNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [mpBusy, setMpBusy] = useState<'connect' | 'disconnect' | null>(null);
+
+  const loadPlatformRates = useCallback(async () => {
+    setPlatformRatesLoading(true);
+    // Lectura pública por RLS (`platform_settings_select_all`). `Database` no
+    // declara esta tabla, así que el SELECT pasa por `withRowType`.
+    const { data, error } = await withRowType<PlatformSettingsRow>(
+      supabase.from('platform_settings').select('*').eq('id', 1).maybeSingle()
+    );
+    if (error) {
+      // Sin fila no se inventan tasas: se conservan los defaults de la migración
+      // y se avisa cuál es el origen de los números que se muestran.
+      setPlatformRates(DEFAULT_PLATFORM_RATES);
+      setPlatformRatesError(
+        `No se pudieron leer las comisiones configuradas; se muestran los valores por defecto (${formatRatePercent(DEFAULT_PLATFORM_RATES.mpFeeRate)} MP y ${formatRatePercent(DEFAULT_PLATFORM_RATES.serviceFeeRate)} NexoPass). ${describeWriteError(error)}`
+      );
+      setPlatformRatesLoading(false);
+      return;
+    }
+    // `numeric` puede llegar como string: se normaliza a número y se valida
+    // (MP en (0, 1]; NexoPass en [0.03, 0.05], igual que el CHECK de la tabla).
+    setPlatformRates({
+      mpFeeRate: readRate(data?.mp_fee_rate, 0, 1) ?? DEFAULT_PLATFORM_RATES.mpFeeRate,
+      serviceFeeRate:
+        readRate(data?.service_fee_rate, SERVICE_FEE_RATE_MIN, SERVICE_FEE_RATE_MAX) ??
+        DEFAULT_PLATFORM_RATES.serviceFeeRate,
+    });
+    setPlatformRatesError(null);
+    setPlatformRatesLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void loadPlatformRates();
+  }, [loadPlatformRates]);
 
   const loadEvents = useCallback(async () => {
     if (!userId) return;
@@ -674,6 +869,10 @@ export default function OrganizerDashboardPage() {
       total_capacity: String(event.total_capacity),
       status: event.status,
       has_buffet_module: event.has_buffet_module,
+      // Los eventos guardados antes del selector pueden tener `split` o null:
+      // el formulario solo ofrece buyer/organizer, así que se normaliza al
+      // default de la columna. Al guardar queda escrito lo que elija el usuario.
+      fee_payer: event.fee_payer === 'organizer' ? 'organizer' : 'buyer',
     });
     setEventFormError(null);
     setShowEventForm(true);
@@ -720,7 +919,11 @@ export default function OrganizerDashboardPage() {
       ends_at: eventForm.ends_at ? new Date(eventForm.ends_at).toISOString() : null,
       total_capacity: capacity,
       status: eventForm.status,
+      // RLS y el catálogo público filtran por `is_published`; la portada, por
+      // `status`. Se mantienen sincronizados en cada guardado (alta y edición).
+      is_published: eventForm.status === 'published',
       has_buffet_module: eventForm.has_buffet_module,
+      fee_payer: eventForm.fee_payer,
     };
 
     setEventFormSaving(true);
@@ -959,7 +1162,7 @@ export default function OrganizerDashboardPage() {
       // cambian los porcentajes o la tanda paga más barata, el resumen de
       // liquidación no se altera. $0 si el evento es sponsor (helper).
       platform_fee_amount: guestFeePerQr(
-        eventFeeConfig(selectedEvent),
+        eventFeeConfig(selectedEvent, platformRates.serviceFeeRate),
         cheapestPaidTierPrice(tiers.filter((t) => Number(t.price) > 0))
       ),
     };
@@ -1354,11 +1557,11 @@ export default function OrganizerDashboardPage() {
 
   // Ahorro estimado del sponsor: lo que se habría cobrado sin is_sponsored,
   // recomputando cada venta congelada con la MISMA regla (computePaidSale /
-  // guestFeePerQr) pero con is_sponsored = false. Solo aplica cuando el evento
-  // es sponsor (si no, los congelados ya traen los fees reales).
+  // guestFeePerQr) pero con is_sponsored = false y con las tasas configuradas
+  // en `platform_settings` (fee NexoPass global y mp_fee_rate vigente).
   const cfgSinSponsor: FeeConfig | null =
     selectedEvent && selectedEvent.is_sponsored
-      ? { ...eventFeeConfig(selectedEvent), is_sponsored: false }
+      ? { ...eventFeeConfig(selectedEvent, platformRates.serviceFeeRate), is_sponsored: false }
       : null;
   const ahorroEstimado = cfgSinSponsor
     ? paidOrders.reduce(
@@ -1367,7 +1570,7 @@ export default function OrganizerDashboardPage() {
           computePaidSale(
             Number(o.subtotal_amount) || 0,
             cfgSinSponsor,
-            o.payment_method === 'mercadopago' ? DEFAULT_MP_FEE_RATE : 0
+            o.payment_method === 'mercadopago' ? platformRates.mpFeeRate : 0
           ).platform_fee_amount,
         0
       ) +
@@ -1414,6 +1617,23 @@ export default function OrganizerDashboardPage() {
 
   const tierNameById = new Map(tiers.map((tier) => [tier.id, tier.name] as const));
   const guestTickets = tickets.filter((t) => t.category !== 'paid');
+
+  // S2 — vista previa en vivo del selector `fee_payer`: se recalcula al cambiar
+  // la opción elegida en el formulario o cuando llegan las tasas configuradas.
+  const feePreview = useMemo(() => {
+    const cfg = eventFormFeeConfig(
+      eventForm.fee_payer,
+      platformRates.serviceFeeRate,
+      editingEvent
+    );
+    return buildFeePreview(cfg, platformRates.mpFeeRate);
+  }, [eventForm.fee_payer, editingEvent, platformRates]);
+
+  // S3 — tabla comparativa de plazos de acreditación con el fee NexoPass vigente.
+  const accrualComparison = useMemo(
+    () => buildAccrualComparison(platformRates.serviceFeeRate),
+    [platformRates.serviceFeeRate]
+  );
 
   // Estado de la cuenta de cobro. El copy distingue "no conectado" (confirmado
   // por la RPC, incluido el caso de 0 filas) de "no se pudo consultar": si la
@@ -1634,6 +1854,78 @@ export default function OrganizerDashboardPage() {
               />
               Incluir módulo de buffet / cantina
             </label>
+            {/* S2 — quién absorbe los fees en las ventas online de este evento */}
+            <fieldset className="sm:col-span-2 border border-gray-200 rounded-lg p-3 space-y-2">
+              <legend className="px-1 text-sm font-medium text-gray-700">
+                ¿Quién absorbe el costo del servicio y de Mercado Pago?
+              </legend>
+              {FEE_PAYER_OPTIONS.map((option) => (
+                <label
+                  key={option.value}
+                  className="flex items-start gap-2 text-sm text-gray-700"
+                >
+                  <input
+                    type="radio"
+                    name="event-fee-payer"
+                    value={option.value}
+                    checked={eventForm.fee_payer === option.value}
+                    onChange={() =>
+                      setEventForm((prev) => ({ ...prev, fee_payer: option.value }))
+                    }
+                    className="mt-0.5"
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+              <p className="text-xs text-gray-500">
+                Podés cambiarlo cuando quieras; el cambio aplica a las ventas nuevas. Si tu evento
+                es Sponsor NexoPass, el fee de NexoPass es $0.
+              </p>
+            </fieldset>
+          </div>
+          {/* S2 — vista previa en vivo: ejemplo de $10.000 con la regla real del checkout */}
+          <div className="border border-gray-200 rounded-lg p-3 bg-gray-50 space-y-2">
+            <p className="text-sm font-semibold text-gray-800">
+              Ejemplo en vivo: una entrada de {formatPesos(FEE_PREVIEW_EXAMPLE_PRICE)}
+            </p>
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm">
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-600">Paga el comprador</dt>
+                <dd className="font-semibold text-gray-800">
+                  {formatPesos(feePreview.buyerPays)}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-600">
+                  Descuenta Mercado Pago (~{formatRatePercent(platformRates.mpFeeRate)})
+                </dt>
+                <dd className="font-semibold text-gray-800">{formatPesos(feePreview.mpFee)}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-600">
+                  Fee NexoPass ({formatRatePercent(platformRates.serviceFeeRate)})
+                </dt>
+                <dd className="font-semibold text-gray-800">
+                  {formatPesos(feePreview.nexoPassFee)}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-600">Neto que recibís vos</dt>
+                <dd className="font-semibold text-gray-800">
+                  {formatPesos(feePreview.organizerNet)}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-xs text-gray-500">
+              {eventForm.fee_payer === 'buyer'
+                ? 'Con esta opción, el comprador paga el recargo y el neto que recibís es el precio completo de la entrada.'
+                : 'Con esta opción, el comprador paga el precio nominal y los fees se descuentan de lo que recibís.'}
+              {platformRatesLoading
+                ? ' Consultando las comisiones configuradas…'
+                : platformRatesError
+                  ? ' No pudimos leer las comisiones configuradas: el ejemplo usa los valores por defecto.'
+                  : ` Las comisiones configuradas hoy son ${formatRatePercent(platformRates.mpFeeRate)} de Mercado Pago y ${formatRatePercent(platformRates.serviceFeeRate)} de NexoPass.`}
+            </p>
           </div>
           {eventFormError && <p className="text-sm text-red-600">{eventFormError}</p>}
           <div className="flex gap-2">
@@ -1720,6 +2012,116 @@ export default function OrganizerDashboardPage() {
           <p className={`text-sm ${mpNotice.kind === 'ok' ? 'text-green-600' : 'text-red-600'}`}>
             {mpNotice.text}
           </p>
+        )}
+      </section>
+
+      {/* S3 — acreditación al instante + tabla comparativa de comisiones */}
+      <section className="border border-gray-200 rounded-xl p-4 bg-white space-y-3">
+        <button
+          type="button"
+          onClick={() => setShowAccrualInfo((prev) => !prev)}
+          aria-expanded={showAccrualInfo}
+          aria-controls="accrual-info-body"
+          className="w-full flex items-center justify-between gap-2 text-left"
+        >
+          <span className="text-lg font-semibold text-gray-800">¿Querés recibir tus ventas al instante?</span>
+          <ChevronDown
+            size={20}
+            aria-hidden="true"
+            className={`shrink-0 text-gray-500 transition-transform ${showAccrualInfo ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {showAccrualInfo && (
+          <div id="accrual-info-body" className="space-y-3">
+            <p className="text-sm text-gray-600">
+              NexoPass transfiere cada venta directamente a tu cuenta de Mercado Pago, pero el plazo
+              en el que el dinero queda disponible depende de la configuración de tu cuenta (por
+              defecto, muchas cuentas vienen en 18 días).
+            </p>
+            <ol className="list-decimal pl-5 space-y-1 text-sm text-gray-700">
+              <li>
+                Entrá a tu cuenta de Mercado Pago (web o app) → Tu negocio → Costos y tasas (o
+                Configuración → Plazos y comisiones).
+              </li>
+              <li>
+                En Checkout Pro / Cobros online, elegí el plazo &quot;Al instante&quot; (acreditación
+                inmediata) y guardá.
+              </li>
+            </ol>
+            <p className="text-sm text-gray-600">
+              <strong className="font-semibold text-gray-800">Nota:</strong> al activar la
+              acreditación al instante, la comisión de Mercado Pago es mayor (alrededor del 7,77% con
+              IVA incluido para dinero disponible en cuenta, más posibles impuestos provinciales
+              según tu condición fiscal). Podés elegir un plazo más largo si preferís bajar ese
+              costo.
+            </p>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm border-collapse">
+                <caption className="text-left text-xs text-gray-500 pb-2">
+                  Comisión de Mercado Pago según el plazo · Fee NexoPass vigente:{' '}
+                  {formatRatePercent(platformRates.serviceFeeRate)}
+                  {platformRatesLoading ? ' (consultando…)' : ''}
+                </caption>
+                <thead>
+                  <tr className="border-b border-gray-200 text-left text-xs uppercase text-gray-500">
+                    <th scope="col" className="py-2 pr-3 font-semibold">
+                      Plazo
+                    </th>
+                    <th scope="col" className="py-2 pr-3 font-semibold">
+                      Comisión MP
+                    </th>
+                    <th scope="col" className="py-2 pr-3 font-semibold">
+                      Fee NexoPass
+                    </th>
+                    <th scope="col" className="py-2 pr-3 font-semibold">
+                      Total combinado
+                    </th>
+                    <th scope="col" className="py-2 font-semibold">
+                      Por cada {formatPesos(FEE_PREVIEW_EXAMPLE_PRICE)} vendidos recibís
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {accrualComparison.map((row) => (
+                    <tr key={row.key} className="border-b border-gray-100 last:border-b-0">
+                      <th scope="row" className="py-2 pr-3 text-left font-medium text-gray-800">
+                        {row.label}
+                      </th>
+                      <td className="py-2 pr-3 text-gray-600">
+                        {row.key === 'instant' ? '~' : ''}
+                        {formatRatePercent(row.mpRate)}
+                      </td>
+                      <td className="py-2 pr-3 text-gray-600">
+                        {formatRatePercent(row.serviceRate)}
+                      </td>
+                      <td className="py-2 pr-3 text-gray-600">
+                        {formatRatePercent(row.totalRate)}
+                      </td>
+                      <td className="py-2 text-gray-800">
+                        <strong className="font-semibold">{formatPesos(row.organizerNet)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <ul className="list-disc pl-5 space-y-1 text-xs text-gray-500">
+              <li>
+                El plazo lo elegís vos en tu cuenta de Mercado Pago (Tu negocio → Costos y tasas).
+              </li>
+              <li>
+                Los porcentajes de Mercado Pago incluyen IVA (pueden variar según el medio de pago
+                elegido por el comprador y retenciones provinciales como Ingresos Brutos).
+              </li>
+              <li>
+                Si activás la opción de que el comprador absorba el costo de servicio (`fee_payer:
+                buyer`), recibís un monto mayor al neto indicado.
+              </li>
+            </ul>
+          </div>
         )}
       </section>
 
@@ -2986,6 +3388,11 @@ export default function OrganizerDashboardPage() {
                       </p>
                       <p className="text-2xl font-bold text-gray-800">
                         ${comisionMpEstimada.toLocaleString('es-AR')}
+                      </p>
+                      <p className="text-xs text-gray-500">
+                        Montos congelados en cada venta. Tasa de referencia configurada:{' '}
+                        {formatRatePercent(platformRates.mpFeeRate)}
+                        {platformRatesError ? ' (valor por defecto: no se pudo leer la configuración)' : ''}.
                       </p>
                     </div>
                     <div>
