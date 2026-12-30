@@ -24,7 +24,7 @@ export default function MyTicketsPage() {
   // Auto-recuperación al volver de Mercado Pago
   // (?status=approved&external_reference=<order_id>&payment_id=...)
   const [auto, setAuto] = useState<null | 'loading' | 'done' | 'retry'>(null);
-  const [autoIds, setAutoIds] = useState<{ orderId: string; paymentId: string } | null>(null);
+  const [autoIds, setAutoIds] = useState<{ orderId: string | null; paymentId: string } | null>(null);
   // Solicitud "ser organizador" (rol attendee)
   const [orgView, setOrgView] = useState<'loading' | 'none' | 'form' | 'pending'>('loading');
   const [orgNote, setOrgNote] = useState('');
@@ -41,7 +41,7 @@ export default function MyTicketsPage() {
   // Recuperación automática al volver de Mercado Pago: la Edge Function valida
   // el pago contra MP (external_reference + payment_id) y sondea la
   // confirmación de la orden (5 intentos cada 2 s por demora del webhook).
-  const runAutoRecovery = async (orderId: string, paymentId: string, tries = 5) => {
+  const runAutoRecovery = async (orderId: string | null, paymentId: string, tries = 5) => {
     for (let i = 0; i < tries; i++) {
       setAuto('loading');
       try {
@@ -51,7 +51,9 @@ export default function MyTicketsPage() {
           tickets?: RecoveredTicketView[];
         }>('recover-by-payment', {
           method: 'POST',
-          body: { order_id: orderId, payment_id: paymentId },
+          // `order_id` es opcional: si la URL de retorno no lo trae, la Edge
+          // Function lo resuelve desde el pago en MP.
+          body: { order_id: orderId ?? undefined, payment_id: paymentId },
         });
         if (!error && data?.ok && Array.isArray(data.tickets)) {
           setTickets(data.tickets);
@@ -71,7 +73,11 @@ export default function MyTicketsPage() {
     const orderId = searchParams.get('external_reference');
     const paymentId = searchParams.get('payment_id');
     const st = searchParams.get('status') ?? searchParams.get('collection_status');
-    if (!orderId || !paymentId || st !== 'approved') return;
+    // `external_reference` NO es obligatorio: la URL de retorno de Checkout Pro
+    // puede venir solo con `payment_id` y `status`, y antes de este cambio se
+    // salía acá sin hacer nada, dejando la pantalla en "El pago todavía se está
+    // confirmando" aunque la orden ya estuviera pagada.
+    if (!paymentId || st !== 'approved') return;
     setAutoIds({ orderId, paymentId });
     void runAutoRecovery(orderId, paymentId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
