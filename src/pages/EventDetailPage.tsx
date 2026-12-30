@@ -257,9 +257,12 @@ export default function EventDetailPage() {
         throw new Error(detail);
       }
 
-      // Modo sandbox para pruebas (VITE_MP_SANDBOX=1 o entorno dev);
-      // sin el flag se usa init_point = checkout de producción.
-      const wantSandbox = import.meta.env.DEV || import.meta.env.VITE_MP_SANDBOX === '1';
+      // Sandbox SOLO en desarrollo local (`vite dev` -> import.meta.env.DEV).
+      // En cualquier build de producción (GitHub Pages) se usa SIEMPRE
+      // init_point = checkout de producción. Antes esto también honraba
+      // VITE_MP_SANDBOX, que el workflow inyectaba desde una variable del repo
+      // (deploy.yml:53) y por eso Pages mandaba al checkout de prueba.
+      const wantSandbox = import.meta.env.DEV;
       const target: string | undefined =
         wantSandbox && data?.sandbox_init_point ? data.sandbox_init_point : data?.init_point;
       if (!target) {
