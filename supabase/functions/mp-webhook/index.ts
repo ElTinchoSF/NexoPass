@@ -236,7 +236,10 @@ Deno.serve(async (req) => {
   // el external_reference devuelto por MP (R3-003): nunca confirma una orden por
   // sí solo.
   const rawOrderId = payload.external_reference ?? payload.data?.external_reference;
-  const orderId = typeof rawOrderId === 'string' ? rawOrderId.trim() || undefined : rawOrderId;
+  // `let`: el payload del webhook moderno NO trae external_reference, así que
+  // se completa con el del pago leído más abajo (fuente autoritativa).
+  let orderId: string | undefined =
+    typeof rawOrderId === 'string' ? rawOrderId.trim() || undefined : rawOrderId;
 
   // Cliente con service role (organizer_mp_accounts sólo es legible así). Se
   // crea acá porque resolver el token de lectura del pago ya lo necesita; más
@@ -279,32 +282,69 @@ Deno.serve(async (req) => {
       headers: { Authorization: `Bearer ${token}` },
     });
 
-  if (mpAccessToken) {
+  // Tokens a probar además del principal: los de las cuentas conectadas
+  // (sólo de nuestra propia base, acotado). El payload del webhook moderno NO
+  // trae external_reference, así que con order_id null no se puede resolver el
+  // token del organizador ANTES de leer el pago. Era exactamente lo que fallaba
+  // en el pago 198258278384: order_id null → token_source fallback → 401,
+  // porque ese pago es de la cuenta del organizador y el token propio de
+  // NexoPass no lo lee.
+  const extraTokens: string[] = [];
+  if (supabase) {
+    const { data: connectedRows, error: connectedError } = await supabase
+      .from('organizer_mp_accounts')
+      .select('access_token')
+      .eq('connected', true);
+    if (connectedError) {
+      console.warn('mp-webhook: no se pudieron leer las cuentas conectadas', {
+        code: connectedError.code,
+        message: connectedError.message,
+      });
+    }
+    for (const row of connectedRows ?? []) {
+      const candidate = (row as { access_token?: unknown }).access_token;
+      if (typeof candidate === 'string' && candidate.trim() && candidate !== mpAccessToken) {
+        extraTokens.push(candidate);
+      }
+    }
+  }
+  const tokensToTry = [mpAccessToken, ...extraTokens].filter((t): t is string => !!t);
+
+  if (tokensToTry.length > 0) {
     try {
-      let mpResponse = await readPayment(mpAccessToken);
+      let mpResponse = await readPayment(tokensToTry[0]);
+      let usedIndex = 0;
       // Marketplace Split (R1 / R3-002): si el pago pertenece a la cuenta de
       // NexoPass y se intentó con el token del organizador (o al revés), MP
       // responde 401/404. Se reintenta con el otro token ANTES de rendirse:
       // responder 2xx acá suprimiría los reintentos de MP y dejaría un pago
       // aprobado sin confirmar para siempre.
       if (!mpResponse.ok && (mpResponse.status === 401 || mpResponse.status === 404)) {
-        const platformToken = Deno.env.get('MP_ACCESS_TOKEN') ?? '';
-        if (mpTokenSource === 'organizer' && platformToken && platformToken !== mpAccessToken) {
-          console.warn('mp-webhook: reintentando la lectura con MP_ACCESS_TOKEN', {
+        for (let i = 1; i < tokensToTry.length; i++) {
+          console.warn('mp-webhook: reintentando la lectura con otro token', {
             request_id: requestId,
             payment_id: paymentId,
-            first_source: mpTokenSource,
-            mp_status: mpResponse.status,
+            first_status: mpResponse.status,
+            attempt: i,
           });
-          mpResponse = await readPayment(platformToken);
-          mpTokenSource = 'fallback';
+          const retried = await readPayment(tokensToTry[i]);
+          usedIndex = i;
+          mpResponse = retried;
+          if (retried.ok) break;
         }
+        if (usedIndex > 0) mpTokenSource = 'organizer';
       }
       if (mpResponse.ok) {
         const paymentData = await mpResponse.json();
         paymentStatus = paymentData.status;
         mpExternalReference = paymentData.external_reference ?? null;
         mpCollectorId = paymentData.collector_id ?? paymentData.site_id ?? null;
+        // El payload del webhook moderno NO trae external_reference: se toma
+        // del pago, que es la fuente autoritativa. Sin esto el flujo nunca
+        // llegaba a confirm_order_payment con un order_id null.
+        if (!orderId && typeof mpExternalReference === 'string' && mpExternalReference.trim()) {
+          orderId = mpExternalReference.trim();
+        }
       } else {
         console.error('MP payment fetch failed:', await mpResponse.text(), {
           request_id: requestId,
