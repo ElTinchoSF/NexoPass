@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { jsonResponse } from '../_shared/cors.ts';
+import { resolvePaymentToken, type MpPaymentTokenSource } from '../_shared/mp-payment-token.ts';
 
 // ===== Validación de la firma del webhook (Mercado Pago `x-signature`) =====
 //
@@ -36,15 +37,34 @@ function timingSafeEqualHex(a: string, b: string): boolean {
   return diff === 0;
 }
 
+interface SignatureCheck {
+  valid: boolean;
+  /** `ts` recibido en x-signature (null si el header no se pudo parsear). */
+  ts: string | null;
+  /** Manifest EXACTO que se firmó. No contiene secretos (id, request-id, ts). */
+  manifest: string;
+  /** HMAC-SHA256(manifest, MP_WEBHOOK_SECRET) calculado por nosotros, en hex. */
+  computedV1: string | null;
+  /** `v1` recibido de MP. Es un MAC público, no el secreto. */
+  receivedV1: string | null;
+}
+
+/**
+ * Verifica la firma y devuelve además los datos NO secretos del cálculo
+ * (manifest y HMAC) para poder diagnosticar un desajuste en el log. Nunca
+ * devuelve el secreto ni la clave HMAC.
+ */
 async function verifyMpSignature(
   signatureHeader: string,
   requestId: string,
   dataId: string | undefined,
   secret: string
-): Promise<boolean> {
+): Promise<SignatureCheck> {
   const sig = parseSignature(signatureHeader);
-  if (!sig) return false;
-  const manifest = `id:${dataId ?? ''};request-id:${requestId};ts:${sig.ts};`;
+  const manifest = `id:${dataId ?? ''};request-id:${requestId};ts:${sig?.ts ?? ''};`;
+  if (!sig) {
+    return { valid: false, ts: null, manifest, computedV1: null, receivedV1: null };
+  }
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',
@@ -54,7 +74,14 @@ async function verifyMpSignature(
     ['sign']
   );
   const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(manifest));
-  return timingSafeEqualHex(toHex(mac), sig.v1);
+  const computedV1 = toHex(mac);
+  return {
+    valid: timingSafeEqualHex(computedV1, sig.v1),
+    ts: sig.ts,
+    manifest,
+    computedV1,
+    receivedV1: sig.v1,
+  };
 }
 
 // ===== Deno Edge Function =====
@@ -155,49 +182,158 @@ Deno.serve(async (req) => {
     });
   } else if (!signatureHeader || !requestId) {
     return jsonResponse({ error: 'Missing webhook signature' }, 401);
-  } else if (
-    !(await verifyMpSignature(signatureHeader, requestId, paymentId, mpWebhookSecret ?? ''))
-  ) {
-    console.warn('mp-webhook: firma invalida', { request_id: requestId, topic: topic ?? null });
-    return jsonResponse({ error: 'Invalid webhook signature' }, 401);
+  } else {
+    const signatureCheck = await verifyMpSignature(
+      signatureHeader,
+      requestId,
+      paymentId,
+      mpWebhookSecret ?? ''
+    );
+    if (!signatureCheck.valid) {
+      // Diagnóstico de firma SIN secretos: ni MP_WEBHOOK_SECRET ni la clave
+      // HMAC se loguean. Lo que permite distinguir "secreto distinto al que
+      // firma MP" de "manifest armado distinto":
+      //  - computed_v1 ≠ received_v1 → el HMAC que calcula MP con NUESTRO
+      //    manifest no coincide con el nuestro. Si `manifest` es el que MP
+      //    documenta para esta cuenta, entonces MP_WEBHOOK_SECRET no es el que
+      //    usa MP para firmar.
+      //  - si `manifest` no es el esperado (p. ej. id vacío porque data.id no
+      //    vino en el payload, o ts distinto al recibido), el problema es el
+      //    manifest y no el secreto.
+      // El HMAC recibido/calculado es un MAC sobre datos públicos: conocerlo
+      // no permite derivar el secreto.
+      console.warn('mp-webhook: firma invalida', {
+        request_id: requestId,
+        topic: topic ?? null,
+        ts: signatureCheck.ts,
+        payment_id: paymentId ?? null,
+        manifest: signatureCheck.manifest,
+        computed_v1: signatureCheck.computedV1,
+        received_v1: signatureCheck.receivedV1,
+        // false = x-signature no traía ts=… y v1=… parseables (distinto problema).
+        header_parsed: signatureCheck.ts !== null,
+      });
+      return jsonResponse({ error: 'Invalid webhook signature' }, 401);
+    }
   }
 
   if (!paymentId || !topic) {
     return jsonResponse({ error: 'Missing payment id or topic' }, 200);
   }
 
+  // Extract order_id from external_reference
+  //
+  // Se lee ANTES de consultar el pago porque es lo que permite resolver con
+  // qué cuenta de Mercado Pago hay que leerlo (Marketplace Split).
+  //
+  // Advertencia: MP no garantiza que la notificación traiga external_reference.
+  // Si falta, el helper devuelve el MP_ACCESS_TOKEN de siempre (comportamiento
+  // actual). El valor del payload sólo elige el token y, más abajo, se cruza con
+  // el external_reference devuelto por MP (R3-003): nunca confirma una orden por
+  // sí solo.
+  const rawOrderId = payload.external_reference ?? payload.data?.external_reference;
+  const orderId = typeof rawOrderId === 'string' ? rawOrderId.trim() || undefined : rawOrderId;
+
+  // Cliente con service role (organizer_mp_accounts sólo es legible así). Se
+  // crea acá porque resolver el token de lectura del pago ya lo necesita; más
+  // abajo se reutiliza para la RPC confirm_order_payment.
+  const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  const supabase =
+    supabaseUrl && supabaseServiceRoleKey ? createClient(supabaseUrl, supabaseServiceRoleKey) : null;
+
   // Query actual payment status from Mercado Pago API.
   // Se guarda también external_reference para cruzarlo con la orden más abajo.
-  const mpAccessToken = Deno.env.get('MP_ACCESS_TOKEN');
+  //
+  // Marketplace Split (S3.3): si la orden pertenece a un evento cuyo organizador
+  // conectó su cuenta de MP, el pago se cobró en ESA cuenta y el token propio de
+  // NexoPass puede no poder leerlo. Se resuelve entonces el token del
+  // organizador (orders → events → organizer_mp_accounts, connected = true).
+  // Cualquier fallo de resolución cae al MP_ACCESS_TOKEN de siempre.
+  let mpAccessToken = '';
+  let mpTokenSource: MpPaymentTokenSource = 'fallback';
+  if (supabase && typeof orderId === 'string' && orderId.trim()) {
+    const resolved = await resolvePaymentToken(supabase, orderId);
+    mpAccessToken = resolved.token;
+    mpTokenSource = resolved.source;
+  } else {
+    mpAccessToken = Deno.env.get('MP_ACCESS_TOKEN') ?? '';
+  }
   let paymentStatus: string | null = null;
   let mpExternalReference: string | null = null;
   let mpCollectorId: string | null = null;
 
+  const readPayment = async (token: string) =>
+    fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
   if (mpAccessToken) {
     try {
-      const mpResponse = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
-        headers: { Authorization: `Bearer ${mpAccessToken}` },
-      });
+      let mpResponse = await readPayment(mpAccessToken);
+      // Marketplace Split (R1 / R3-002): si el pago pertenece a la cuenta de
+      // NexoPass y se intentó con el token del organizador (o al revés), MP
+      // responde 401/404. Se reintenta con el otro token ANTES de rendirse:
+      // responder 2xx acá suprimiría los reintentos de MP y dejaría un pago
+      // aprobado sin confirmar para siempre.
+      if (!mpResponse.ok && (mpResponse.status === 401 || mpResponse.status === 404)) {
+        const platformToken = Deno.env.get('MP_ACCESS_TOKEN') ?? '';
+        if (mpTokenSource === 'organizer' && platformToken && platformToken !== mpAccessToken) {
+          console.warn('mp-webhook: reintentando la lectura con MP_ACCESS_TOKEN', {
+            request_id: requestId,
+            payment_id: paymentId,
+            first_source: mpTokenSource,
+            mp_status: mpResponse.status,
+          });
+          mpResponse = await readPayment(platformToken);
+          mpTokenSource = 'fallback';
+        }
+      }
       if (mpResponse.ok) {
         const paymentData = await mpResponse.json();
         paymentStatus = paymentData.status;
         mpExternalReference = paymentData.external_reference ?? null;
         mpCollectorId = paymentData.collector_id ?? paymentData.site_id ?? null;
       } else {
-        console.error('MP payment fetch failed:', await mpResponse.text());
+        console.error('MP payment fetch failed:', await mpResponse.text(), {
+          request_id: requestId,
+          payment_id: paymentId,
+          order_id: orderId ?? null,
+          token_source: mpTokenSource,
+          mp_status: mpResponse.status,
+        });
         return jsonResponse({ error: 'Failed to verify payment with MP' }, 200);
       }
     } catch (e) {
-      console.error('MP payment fetch exception:', e);
+      console.error('MP payment fetch exception:', e, {
+        request_id: requestId,
+        payment_id: paymentId,
+        order_id: orderId ?? null,
+        token_source: mpTokenSource,
+      });
       return jsonResponse({ error: 'Failed to verify payment with MP' }, 200);
     }
   } else {
     // Sin access token no se puede consultar el pago: no se confirma nada.
     // 503 en vez de 200 (R3-002): un 2xx suprime los reintentos de MP y un
     // error de configuración perdería pagos aprobados en forma permanente.
-    console.error('mp-webhook: MP_ACCESS_TOKEN no esta configurado');
+    console.error('mp-webhook: MP_ACCESS_TOKEN no esta configurado', {
+      request_id: requestId,
+      payment_id: paymentId,
+      token_source: mpTokenSource,
+    });
     return jsonResponse({ error: 'MP access token not configured' }, 503);
   }
+
+  // Qué cuenta leyó el pago. Sólo el origen, NUNCA el valor del token.
+  console.log('mp-webhook: pago leido', {
+    request_id: requestId,
+    topic: topic ?? null,
+    payment_id: paymentId,
+    order_id: orderId ?? null,
+    token_source: mpTokenSource,
+    payment_status: paymentStatus,
+  });
 
   // Endurecimiento del IPN clásico: al ir sin firma, el pago tiene que ser de
   // nuestra cuenta. collector_id identifica al cobrador y site_id es el
@@ -225,8 +361,7 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: 'Payment not approved' }, 200);
   }
 
-  // Extract order_id from external_reference
-  const orderId = payload.external_reference ?? payload.data?.external_reference;
+  // (orderId ya se extrajo arriba, antes de leer el pago.)
   if (!orderId) {
     return jsonResponse({ error: 'Missing external_reference' }, 200);
   }
@@ -250,15 +385,11 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: 'external_reference mismatch' }, 200);
   }
 
-  // Call supabase rpc to confirm order payment (idempotent)
-  const supabaseUrl = Deno.env.get('SUPABASE_URL');
-  const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  if (!supabaseUrl || !supabaseServiceRoleKey) {
+  // El cliente con service role ya se creó antes de leer el pago (ver arriba).
+  if (!supabase) {
     console.error('Missing Supabase env vars');
     return jsonResponse({ error: 'Supabase env vars missing' }, 500);
   }
-
-  const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
 
   // paymentId condicional: String(undefined/null) guardaría el literal
   // 'undefined' en mp_payment_id (UNIQUE) — advisory R4-string-coercion-undefined

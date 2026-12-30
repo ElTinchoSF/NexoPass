@@ -43,6 +43,13 @@ Deno.serve(async (req) => {
   }
 
   // 1) Validar el pago contra Mercado Pago (evita aceptar parámetros forjados)
+  //
+  // NOTA Marketplace Split: acá se lee SIEMPRE con el token propio de NexoPass.
+  // En este punto lo único que se conoce es `payment_id`; el external_reference
+  // (y por lo tanto la orden, su evento y su organizador) sólo se conoce DESPUÉS
+  // de leer el pago, así que no hay forma legítima de resolver antes el token del
+  // organizador dueño del cobro (ver el log de abajo). mp-webhook sí lo resuelve,
+  // porque recibe el external_reference en la notificación.
   let mp: {
     status?: string;
     external_reference?: string;
@@ -52,7 +59,26 @@ Deno.serve(async (req) => {
       `https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`,
       { headers: { Authorization: `Bearer ${mpToken}` } }
     );
-    if (!r.ok) return jsonResponse({ ok: false, reason: 'payment_not_found' }, 200);
+    if (!r.ok) {
+      if (r.status === 404 || r.status === 401) {
+        // Posible pago cobrado en la cuenta de un organizador conectado (MP
+        // Split): el token propio de NexoPass no puede leerlo. No se cambia el
+        // comportamiento (misma respuesta de siempre); sólo se deja constancia
+        // clara para no confundirlo con un pago inexistente.
+        console.error(
+          'recover-by-payment: MP rechazo la lectura del pago con la cuenta propia; ' +
+            'el pago puede pertenecer a la cuenta de un organizador conectado (MP Split) ' +
+            'y esta funcion solo tiene payment_id, asi que no puede resolver su token; ' +
+            'mp-webhook es el camino que resuelve el token del organizador y confirma la orden',
+          // Sin order_id: en este punto la variable todavía no fue asignada
+          // (se llena recién desde mp.external_reference). Referenciarla acá
+          // lanzaba un ReferenceError que el catch convertía en mp_unavailable
+          // en vez del payment_not_found de siempre (R3-001).
+          { payment_id: paymentId, mp_status: r.status }
+        );
+      }
+      return jsonResponse({ ok: false, reason: 'payment_not_found' }, 200);
+    }
     mp = await r.json();
   } catch {
     return jsonResponse({ ok: false, reason: 'mp_unavailable' }, 200);
