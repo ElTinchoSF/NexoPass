@@ -36,7 +36,8 @@ import type { RecoveredTicketView } from '../types/api';
 
 type TabKey = 'tandas' | 'invitados' | 'entradas' | 'equipo' | 'cierre';
 type GuestCategory = Extract<TicketCategory, 'guest' | 'special_guest'>;
-type EditableTicketStatus = Extract<TicketStatus, 'valid' | 'cancelled' | 'refunded'>;
+/** Todos los estados reales de `ticket_status`: el selector muestra el estado verdadero. */
+type EditableTicketStatus = TicketStatus;
 type StaffRole = 'co_organizer' | 'collaborator' | 'bar_staff';
 
 interface MembershipRow {
@@ -1065,6 +1066,10 @@ export default function OrganizerDashboardPage() {
         t.id === ticket.id ? { ...t, status, show_status_to_attendee: showStatus } : t
       )
     );
+    // El trigger 0014 movió los contadores de la tanda en la misma transacción:
+    // sin re-fetch, la línea "Cupo/Vendidas/Reservadas/Disponibles" quedaba
+    // desactualizada hasta recargar la página.
+    await loadTiers();
     setRowFeedback({ ticketId: ticket.id, kind: 'ok', text: 'Estado actualizado.' });
   };
 
@@ -2541,11 +2546,7 @@ export default function OrganizerDashboardPage() {
                           <label className="flex items-center gap-2 text-sm text-gray-700">
                             Estado
                             <select
-                              value={
-                                t.status === 'cancelled' || t.status === 'refunded'
-                                  ? t.status
-                                  : 'valid'
-                              }
+                              value={t.status}
                               onChange={(e) =>
                                 void saveTicketStatus(
                                   t,
@@ -2555,9 +2556,32 @@ export default function OrganizerDashboardPage() {
                               }
                               className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm"
                             >
-                              <option value="valid">valid</option>
-                              <option value="cancelled">cancelled</option>
-                              <option value="refunded">refunded</option>
+                              {/* Muestra el estado REAL: antes, todo lo que no era
+                                  cancelled/refunded aparecía como 'valid', lo que
+                                  ocultaba pending y used. Solo se habilitan
+                                  transiciones que mantienen consistentes los
+                                  contadores (trigger 0014) y los flags: pasar de
+                                  pending a valid exige el pago, y marcar used lo
+                                  hace el escáner con su used_at. */}
+                              <option
+                                value="pending"
+                                disabled={t.status !== 'cancelled' && t.status !== 'refunded'}
+                              >
+                                pending
+                              </option>
+                              <option
+                                value="valid"
+                                disabled={t.status === 'pending' || t.status === 'used'}
+                              >
+                                valid
+                              </option>
+                              <option value="used" disabled={t.status !== 'used'}>used</option>
+                              <option value="cancelled" disabled={t.status === 'cancelled'}>
+                                cancelled
+                              </option>
+                              <option value="refunded" disabled={t.status === 'refunded'}>
+                                refunded
+                              </option>
                             </select>
                           </label>
                           <label className="flex items-center gap-2 text-sm text-gray-700">
