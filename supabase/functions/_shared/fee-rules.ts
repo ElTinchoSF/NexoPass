@@ -28,12 +28,16 @@ export interface FeeConfig {
 }
 
 /**
- * Tasa de referencia de Mercado Pago usada para ESTIMAR la comisión en el
- * resumen de liquidación (4.32% + IVA 21%). Mercado Pago cobra la suya
- * real al liquidar; este número es un estimado ajustable, no una fuente
- * de verdad. Cambiarlo no afecta lo que cobra Mercado Pago.
+ * Tasa de referencia de Mercado Pago para ESTIMAR la comisión en el resumen
+ * de liquidación: **7.77% IVA incluido**, que es lo que MP cobra con
+ * acreditación al instante (verificado en producción: $77.70 sobre $1.000).
+ *
+ * El valor operativo vive en `public.platform_settings.mp_fee_rate`
+ * (migración 0014) y se lee desde ahí; esta constante es sólo el default de
+ * arranque y el fallback si la lectura falla. Cambiarla no afecta lo que cobra
+ * Mercado Pago.
  */
-export const DEFAULT_MP_FEE_RATE = 0.0523;
+export const DEFAULT_MP_FEE_RATE = 0.0777;
 
 /** Redondeo contable a 2 decimales (centavos). */
 export function round2(value: number): number {
