@@ -50,6 +50,33 @@ const TIER_PUBLIC_CARD: Record<TierStatus, string> = {
   finalized: 'border-slate-800 bg-slate-900/50 opacity-60',
 };
 
+/** Tasas globales de `public.platform_settings` (singleton id = 1).
+ *  `numeric` de Postgres puede llegar como número o string según el cliente. */
+interface PlatformSettingsRow {
+  mp_fee_rate: number | string;
+  service_fee_rate: number | string;
+}
+
+/** Tasas globales ya normalizadas, en la forma que consume `computePaidSale`. */
+interface GlobalFeeRates {
+  /** Tasa de Mercado Pago en tanto por uno (0.0777 = 7,77%). */
+  mpFeeRate: number;
+  /** Fee de NexoPass en PORCENTAJE (3 = 3%), formato de `FeeConfig.platform_fee_percent`. */
+  serviceFeePercent: number;
+}
+
+/** Mismos defaults que `create-preference` si `platform_settings` no se puede leer:
+ *  MP = DEFAULT_MP_FEE_RATE y NexoPass = 3% (default del esquema). */
+const DEFAULT_SERVICE_FEE_RATE = 0.03;
+const FALLBACK_GLOBAL_RATES: GlobalFeeRates = {
+  mpFeeRate: DEFAULT_MP_FEE_RATE,
+  serviceFeePercent: DEFAULT_SERVICE_FEE_RATE * 100,
+};
+
+function isRate(value: number): boolean {
+  return Number.isFinite(value) && value >= 0;
+}
+
 export default function EventDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const { signInWithGoogle } = useAuth();
@@ -58,6 +85,10 @@ export default function EventDetailPage() {
   const [tiers, setTiers] = useState<TicketTier[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Tasas globales de comisiones (`platform_settings`). Arrancan en los mismos
+  // defaults que el backend y se reemplazan apenas llega la lectura.
+  const [globalRates, setGlobalRates] = useState<GlobalFeeRates>(FALLBACK_GLOBAL_RATES);
 
   // Cantidad seleccionada por tanda (1 entrada = 1 nombre)
   const [quantities, setQuantities] = useState<Record<string, number>>({});
@@ -81,8 +112,11 @@ export default function EventDetailPage() {
   // Misma regla de activación en cadena que aplica `create-preference` (S2).
   const tierStatuses = computeTierStatuses(tiers, tierNow);
 
-  // Vista previa de costos (S3.1): mismo desglose que congela
-  // `create-preference` al crear la orden, sobre el subtotal de la selección.
+  // Vista previa de costos (S3.1 + S4): mismo desglose que congela
+  // `create-preference` al crear la orden, sobre el subtotal de la selección y
+  // con las MISMAS tasas globales (`platform_settings`, leída al cargar): el fee
+  // de NexoPass es `service_fee_rate` (no el `platform_fee_percent` del evento) y
+  // la comisión de MP es `mp_fee_rate`, igual que en el backend.
   const selectedCount = tiers.reduce((sum, tier) => sum + (quantities[tier.id] ?? 0), 0);
   const selectionSubtotal = tiers.reduce(
     (sum, tier) => sum + Number(tier.price) * (quantities[tier.id] ?? 0),
@@ -91,7 +125,7 @@ export default function EventDetailPage() {
   const feeConfig: FeeConfig | null = event
     ? {
         fee_payer: event.fee_payer,
-        platform_fee_percent: Number(event.platform_fee_percent),
+        platform_fee_percent: globalRates.serviceFeePercent,
         guest_fee_percent: Number(event.guest_fee_percent),
         guest_fee_min: Number(event.guest_fee_min),
         is_sponsored: event.is_sponsored,
@@ -99,8 +133,46 @@ export default function EventDetailPage() {
     : null;
   const feePreview: PaidSaleBreakdown | null =
     selectedCount > 0 && feeConfig
-      ? computePaidSale(selectionSubtotal, feeConfig, DEFAULT_MP_FEE_RATE)
+      ? computePaidSale(selectionSubtotal, feeConfig, globalRates.mpFeeRate)
       : null;
+
+  // Tasas globales de comisiones, una vez por carga de la página. La tabla es
+  // de lectura pública (RLS `platform_settings_select_all`), así que el visitante
+  // sin sesión también la lee. Si falla, se queda en los defaults del backend
+  // para que la compra nunca se bloquee por esto.
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      const { data: settingsRow, error: settingsError } = await withRowType<PlatformSettingsRow>(
+        supabase.from('platform_settings').select('*').eq('id', 1).maybeSingle()
+      );
+
+      if (cancelled) return;
+      if (settingsError || !settingsRow) {
+        console.warn(
+          'No se pudo leer platform_settings; la vista previa usa las tasas por defecto.'
+        );
+        setGlobalRates(FALLBACK_GLOBAL_RATES);
+        return;
+      }
+
+      const mpFeeRate = Number(settingsRow.mp_fee_rate);
+      const serviceFeeRate = Number(settingsRow.service_fee_rate);
+      // `service_fee_rate` viene en tanto por uno (0.03) y `computePaidSale`
+      // espera el porcentaje (3) en `FeeConfig.platform_fee_percent`.
+      setGlobalRates({
+        mpFeeRate: isRate(mpFeeRate) ? mpFeeRate : FALLBACK_GLOBAL_RATES.mpFeeRate,
+        serviceFeePercent: isRate(serviceFeeRate)
+          ? serviceFeeRate * 100
+          : FALLBACK_GLOBAL_RATES.serviceFeePercent,
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Cargar evento y sus tandas activas
   useEffect(() => {
