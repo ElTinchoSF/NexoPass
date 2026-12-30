@@ -200,15 +200,19 @@ Deno.serve(async (req) => {
       //  - si `manifest` no es el esperado (p. ej. id vacío porque data.id no
       //    vino en el payload, o ts distinto al recibido), el problema es el
       //    manifest y no el secreto.
-      // El HMAC recibido/calculado es un MAC sobre datos públicos: conocerlo
-      // no permite derivar el secreto.
+      // El MAC calculado NO se loguea entero (R1-webhook-mac-oracle): un valor
+      // completo sería un autenticador válido bajo NUESTRO secreto para el
+      // manifest registrado, y quien tenga acceso a los logs podría reusarlo
+      // para firmar una notificación. Se registra sólo un prefijo de 8 hex:
+      // alcanza para comparar con received_v1 (diagnóstico de "secreto
+      // equivocado" vs "manifest equivocado") y no alcanza para recomponerlo.
       console.warn('mp-webhook: firma invalida', {
         request_id: requestId,
         topic: topic ?? null,
         ts: signatureCheck.ts,
         payment_id: paymentId ?? null,
         manifest: signatureCheck.manifest,
-        computed_v1: signatureCheck.computedV1,
+        computed_v1_prefix: signatureCheck.computedV1?.slice(0, 8) ?? null,
         received_v1: signatureCheck.receivedV1,
         // false = x-signature no traía ts=… y v1=… parseables (distinto problema).
         header_parsed: signatureCheck.ts !== null,
@@ -250,9 +254,16 @@ Deno.serve(async (req) => {
   // NexoPass puede no poder leerlo. Se resuelve entonces el token del
   // organizador (orders → events → organizer_mp_accounts, connected = true).
   // Cualquier fallo de resolución cae al MP_ACCESS_TOKEN de siempre.
+  //
+  // La selección de tenant sólo corre cuando la notificación viene FIRMADA
+  // (webhook moderno de MP). En el IPN clásico sin firma el `external_reference`
+  // lo pone el llamante, y elegir el token con él dejaba que un llamador sin
+  // autenticar distinguiera si un order_id resuelve a un evento con organizador
+  // conectado (R1-tenant-token-oracle). Sin firma se usa siempre
+  // MP_ACCESS_TOKEN: es exactamente el comportamiento del baseline.
   let mpAccessToken = '';
   let mpTokenSource: MpPaymentTokenSource = 'fallback';
-  if (supabase && typeof orderId === 'string' && orderId.trim()) {
+  if (!exemptFromSignature && supabase && typeof orderId === 'string' && orderId.trim()) {
     const resolved = await resolvePaymentToken(supabase, orderId);
     mpAccessToken = resolved.token;
     mpTokenSource = resolved.source;
