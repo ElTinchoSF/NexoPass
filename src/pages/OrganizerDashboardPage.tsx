@@ -4,7 +4,7 @@ import { Check, Copy, QrCode } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { supabase } from '../lib/supabase';
 import { absoluteUrl } from '../lib/basename';
-import { insertRow, updateRow, withRowType } from '../lib/query-result';
+import { insertRow, rpcCall, updateRow, withRowType } from '../lib/query-result';
 import {
   computeTierStatuses,
   formatTierDateRange,
@@ -132,6 +132,16 @@ interface RowFeedback {
   text: string;
 }
 
+/**
+ * Fila de la RPC `get_my_mp_connection()` (0013): 0 filas si el organizador nunca
+ * conectó Mercado Pago, 1 fila si tiene cuenta. Nunca incluye `access_token` ni
+ * `refresh_token`: la RPC es SECURITY DEFINER y solo expone estos dos campos.
+ */
+interface MpConnectionRow {
+  connected: boolean;
+  mp_user_id: string | null;
+}
+
 const emptyEventForm: EventFormState = {
   title: '',
   slug: '',
@@ -255,6 +265,54 @@ function describeWriteError(error: {
   return text ? `${text}${error.code ? ` [${error.code}]` : ''}` : 'Sin detalle del servidor.';
 }
 
+/**
+ * Detalle real de un error de `supabase.functions.invoke`: igual criterio que
+ * `describeWriteError`, pero leyendo además el cuerpo JSON que devuelve la Edge
+ * Function (`error` / `detail` / `code` / `message`). Sin `any`: se parte de
+ * `unknown` y se estrecha a mano.
+ */
+async function describeInvokeError(error: unknown): Promise<string> {
+  const err = (error ?? {}) as { message?: unknown; context?: Response };
+  const message = typeof err.message === 'string' ? err.message : undefined;
+  let described = describeWriteError({ message });
+  const ctx = err.context;
+  if (ctx && typeof ctx.json === 'function') {
+    try {
+      const body = (await ctx.json()) as {
+        error?: string;
+        detail?: string;
+        code?: string;
+        message?: string;
+        details?: string;
+      };
+      described = describeWriteError({
+        message: body.error ?? body.message ?? message,
+        details: body.detail ?? body.details,
+        code: body.code,
+      });
+    } catch {
+      /* respuesta no JSON: nos quedamos con el mensaje base */
+    }
+  }
+  return described;
+}
+
+/**
+ * Normaliza la respuesta de `get_my_mp_connection()` a partir de `unknown`:
+ * PostgREST devuelve un array (0 o 1 elementos), pero se acepta también un objeto
+ * suelto. Solo se leen `connected` y `mp_user_id`; cualquier otro campo de la
+ * fila se descarta a propósito, así nunca se renderiza nada derivado de un token.
+ */
+function readMpConnection(data: unknown): MpConnectionRow | null {
+  const candidate: unknown = Array.isArray(data) ? data[0] : data;
+  if (candidate === null || candidate === undefined || typeof candidate !== 'object') {
+    return null;
+  }
+  const row = candidate as { connected?: unknown; mp_user_id?: unknown };
+  const mpUserId = typeof row.mp_user_id === 'string' ? row.mp_user_id.trim() : '';
+  return { connected: row.connected === true, mp_user_id: mpUserId === '' ? null : mpUserId };
+}
+
 function escapeCsv(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
@@ -368,6 +426,17 @@ export default function OrganizerDashboardPage() {
   const [doorSaleError, setDoorSaleError] = useState<string | null>(null);
   const [doorSaleSaving, setDoorSaleSaving] = useState(false);
   const [doorSaleResult, setDoorSaleResult] = useState<DoorSaleResult | null>(null);
+
+  // Cuenta de cobro (Mercado Pago Split) — 0013. La conexión es del organizador
+  // (no del evento), se lee por RPC SECURITY DEFINER y solo expone `connected`
+  // y `mp_user_id`.
+  const [mpConnection, setMpConnection] = useState<MpConnectionRow | null>(null);
+  const [mpLoading, setMpLoading] = useState(true);
+  /** Falló la LECTURA del estado por RPC (no se mezcla con los avisos de acción). */
+  const [mpLoadError, setMpLoadError] = useState<string | null>(null);
+  /** Aviso de resultado: retorno del redirect (`?mp=…`) o conectar/desconectar. */
+  const [mpNotice, setMpNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [mpBusy, setMpBusy] = useState<'connect' | 'disconnect' | null>(null);
 
   const loadEvents = useCallback(async () => {
     if (!userId) return;
@@ -497,6 +566,53 @@ export default function OrganizerDashboardPage() {
     if (!selectedEvent || tab !== 'cierre') return;
     void loadOrders();
   }, [selectedEvent, tab, loadOrders]);
+
+  const loadMpConnection = useCallback(async () => {
+    if (!userId) return;
+    setMpLoading(true);
+    // `supabase.rpc(...)` a secas deja `data` en `never` en este repo (Database sin
+    // `Functions`), por eso se usa el helper tipado compartido `rpcCall`.
+    const { data, error } = await rpcCall<MpConnectionRow[]>('get_my_mp_connection', {});
+    if (error) {
+      setMpConnection(null);
+      setMpLoadError(`No se pudo consultar tu cuenta de Mercado Pago. ${describeWriteError(error)}`);
+      setMpLoading(false);
+      return;
+    }
+    // 0 filas = nunca conectó nada: es "no conectado", no un error.
+    setMpLoadError(null);
+    setMpConnection(readMpConnection(data) ?? { connected: false, mp_user_id: null });
+    setMpLoading(false);
+  }, [userId]);
+
+  useEffect(() => {
+    if (authLoading || !userId) return;
+    void loadMpConnection();
+  }, [authLoading, userId, loadMpConnection]);
+
+  // Retorno del redirect de Mercado Pago: /organizador?mp=connected | ?mp=error.
+  // Se muestra el aviso y se consume el parámetro enseguida, así un refresh (F5)
+  // no vuelve a mostrarlo. Se conservan el resto de los params, la ruta y el hash.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get('mp');
+    if (result !== 'connected' && result !== 'error') return;
+    setMpNotice(
+      result === 'connected'
+        ? { kind: 'ok', text: 'Tu cuenta de Mercado Pago quedó conectada.' }
+        : {
+            kind: 'error',
+            text: 'No pudimos conectar tu cuenta de Mercado Pago. Probá de nuevo desde este panel.',
+          }
+    );
+    params.delete('mp');
+    const rest = params.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`
+    );
+  }, []);
 
   // ---------------------------------------------------------------------------
   // S1 — selección de evento
@@ -1119,6 +1235,72 @@ export default function OrganizerDashboardPage() {
   };
 
   // ---------------------------------------------------------------------------
+  // Cuenta de cobro — Mercado Pago Split (RPC de 0013 + Edge Function mp-oauth-start)
+  // ---------------------------------------------------------------------------
+
+  const handleConnectMp = async () => {
+    setMpNotice(null);
+    setMpBusy('connect');
+    try {
+      const { data, error } = await supabase.functions.invoke<{ url: string }>('mp-oauth-start', {
+        method: 'POST',
+      });
+      if (error) {
+        // Detalle real de la Edge Function, mismo criterio que describeWriteError.
+        setMpNotice({
+          kind: 'error',
+          text: `No se pudo iniciar la conexión con Mercado Pago. ${await describeInvokeError(error)}`,
+        });
+        return;
+      }
+      const url = data?.url;
+      if (!url) {
+        setMpNotice({
+          kind: 'error',
+          text: 'No se pudo iniciar la conexión con Mercado Pago. Sin respuesta del servidor.',
+        });
+        return;
+      }
+      // Salimos a Mercado Pago. Al volver, el callback redirige a
+      // /organizador?mp=connected (o ?mp=error) y el estado se relee al montar.
+      window.location.assign(url);
+    } finally {
+      setMpBusy(null);
+    }
+  };
+
+  const handleDisconnectMp = async () => {
+    if (
+      !window.confirm(
+        '¿Desconectar tu cuenta de Mercado Pago? Vas a dejar de recibir los cobros de tus entradas hasta que la vuelvas a conectar.'
+      )
+    ) {
+      return;
+    }
+    setMpNotice(null);
+    setMpBusy('disconnect');
+    try {
+      const { data, error } = await rpcCall<boolean>('disconnect_mp_account', {});
+      if (error) {
+        setMpNotice({
+          kind: 'error',
+          text: `No se pudo desconectar tu cuenta de Mercado Pago. ${describeWriteError(error)}`,
+        });
+        return;
+      }
+      // La RPC devuelve true solo si había algo conectado para desconectar (0013).
+      setMpNotice(
+        data === false
+          ? { kind: 'error', text: 'No había una cuenta de Mercado Pago conectada para desconectar.' }
+          : { kind: 'ok', text: 'Tu cuenta de Mercado Pago quedó desconectada.' }
+      );
+      await loadMpConnection();
+    } finally {
+      setMpBusy(null);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
   // S7 — cierre / CSV
   // ---------------------------------------------------------------------------
 
@@ -1227,6 +1409,17 @@ export default function OrganizerDashboardPage() {
 
   const tierNameById = new Map(tiers.map((tier) => [tier.id, tier.name] as const));
   const guestTickets = tickets.filter((t) => t.category !== 'paid');
+
+  // Estado de la cuenta de cobro. El copy distingue "no conectado" (confirmado
+  // por la RPC, incluido el caso de 0 filas) de "no se pudo consultar": si la
+  // lectura falló no se afirma nada sobre la cuenta.
+  const mpBadge = mpLoading
+    ? { label: 'Consultando…', className: 'bg-gray-100 text-gray-600' }
+    : mpConnection?.connected === true
+      ? { label: 'Mercado Pago conectado', className: 'bg-green-100 text-green-700' }
+      : mpConnection
+        ? { label: 'Sin conectar', className: 'bg-gray-100 text-gray-600' }
+        : { label: 'Sin datos', className: 'bg-amber-100 text-amber-700' };
 
   const ticketToView = (t: TicketRecord): RecoveredTicketView => ({
     ticket_id: t.id,
@@ -1459,6 +1652,71 @@ export default function OrganizerDashboardPage() {
           </div>
         </form>
       )}
+
+      {/* Cuenta de cobro (Mercado Pago Split) — 0013.
+          Se renderiza dentro del panel ya existente (RoleGuard admin/organizador +
+          sesión iniciada), sin ninguna regla de permisos nueva: la conexión es del
+          organizador, igual que el resto del panel. */}
+      <section className="border border-gray-200 rounded-xl p-4 bg-white space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-800">
+              Cuenta de cobro (Mercado Pago Split)
+            </h2>
+            <p className="text-sm text-gray-600">
+              Conectá tu cuenta de Mercado Pago para cobrar las entradas de tus eventos: el dinero
+              de cada venta entra directo a tu cuenta.
+            </p>
+          </div>
+          <span className={`text-xs font-semibold px-2 py-1 rounded uppercase ${mpBadge.className}`}>
+            {mpBadge.label}
+          </span>
+        </div>
+
+        {mpLoading ? (
+          <p className="text-sm text-gray-500">Consultando el estado de tu cuenta…</p>
+        ) : mpConnection?.connected ? (
+          <div className="space-y-2">
+            {mpConnection.mp_user_id !== null && (
+              <p className="text-sm text-gray-600">
+                Usuario de Mercado Pago:{' '}
+                <span className="font-medium text-gray-800">{mpConnection.mp_user_id}</span>
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleDisconnectMp()}
+              disabled={mpBusy !== null}
+              className="px-4 py-2 border border-red-200 text-red-600 rounded-lg text-sm font-medium disabled:opacity-60"
+            >
+              {mpBusy === 'disconnect' ? 'Desconectando…' : 'Desconectar'}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-sm text-gray-600">
+              {mpConnection
+                ? 'Todavía no conectaste una cuenta de Mercado Pago, así que no podés cobrar entradas online.'
+                : 'No pudimos confirmar el estado de tu cuenta de Mercado Pago. Probá de nuevo en un momento.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleConnectMp()}
+              disabled={mpBusy !== null}
+              className="px-4 py-2.5 bg-indigo-600 text-white rounded-lg font-semibold hover:bg-indigo-700 transition-colors disabled:opacity-60"
+            >
+              {mpBusy === 'connect' ? 'Conectando…' : 'Conectar Mercado Pago'}
+            </button>
+          </div>
+        )}
+
+        {mpLoadError && <p className="text-sm text-red-600">{mpLoadError}</p>}
+        {mpNotice && (
+          <p className={`text-sm ${mpNotice.kind === 'ok' ? 'text-green-600' : 'text-red-600'}`}>
+            {mpNotice.text}
+          </p>
+        )}
+      </section>
 
       {/* S1 — lista de eventos */}
       <section>
