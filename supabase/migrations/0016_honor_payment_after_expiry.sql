@@ -78,6 +78,13 @@ begin
     -- Sin este chequeo, reactivar excedería el quota y abortaría contra el CHECK
     -- (sold_count + reserved_count) <= quota de 0001, dejando a un asistente
     -- cobrado y sin entradas en vez de informarlo. Devuelve un motivo propio.
+    --
+    -- Se cuentan SOLO las entradas 'cancelled': son las que hoy no están en
+    -- ningún contador y que van a pasar a sumar en sold_count. Las 'pending'
+    -- ya están dentro de reserved_count, así que contarlas de nuevo
+    -- sobre-contaría y podría rechazar con capacity_exhausted una orden que
+    -- en realidad entra (pending -> valid sólo mueve reserved_count a
+    -- sold_count, dejando sold + reserved sin cambios).
     if exists (
       select 1
       from (
@@ -85,7 +92,7 @@ begin
         from public.tickets tk
         where tk.order_id = p_order_id
           and tk.tier_id is not null
-          and tk.status in ('cancelled', 'pending')
+          and tk.status = 'cancelled'
         group by tk.tier_id
       ) need
       join public.ticket_tiers tt on tt.id = need.tier_id
