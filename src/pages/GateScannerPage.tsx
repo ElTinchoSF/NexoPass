@@ -202,7 +202,6 @@ export default function GateScannerPage() {
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
-  const [manualToken, setManualToken] = useState('');
   const [nameQuery, setNameQuery] = useState('');
 
   const [verdict, setVerdict] = useState<ScanVerdict | null>(null);
@@ -315,7 +314,7 @@ export default function GateScannerPage() {
     async (rawToken: string) => {
       // Los QR de TicketCard codifican JSON {"t":"<qr_token>","s":"<firma>"} y el
       // snapshot/indexa por qr_token crudo. Si el valor viene en JSON, extraemos
-      // "t"; también acepta el token crudo (input manual y búsqueda por nombre).
+      // "t"; también acepta el token crudo (búsqueda por nombre).
       let qrToken = rawToken.trim();
       if (qrToken.startsWith('{')) {
         try {
@@ -651,27 +650,6 @@ export default function GateScannerPage() {
         {/* Validación manual */}
         <section className="space-y-3 rounded-2xl bg-gray-900 p-4">
           <h2 className="text-lg font-semibold">Validación manual</h2>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={manualToken}
-              onChange={(e) => setManualToken(e.target.value)}
-              placeholder="Código qr_token"
-              aria-label="Código qr_token"
-              className="min-h-12 flex-1 rounded-xl border border-gray-700 bg-gray-800 px-3 text-lg text-white"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                handleScanRef.current(manualToken);
-                setManualToken('');
-              }}
-              className="min-h-12 rounded-xl bg-indigo-600 px-6 text-lg font-semibold"
-            >
-              Validar
-            </button>
-          </div>
-
           <input
             type="search"
             value={nameQuery}
