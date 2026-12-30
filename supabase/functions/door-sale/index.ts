@@ -52,12 +52,19 @@ interface DoorSaleResponse {
   tickets: DoorSaleTicket[];
 }
 
+/**
+ * Fee de NexoPass por defecto (tanto por uno). Es el mismo valor que usan
+ * `create-preference`, `EventDetailPage` y `OrganizerDashboardPage` cuando
+ * `platform_settings` no se puede leer. Si cambia hay que cambiarlo en los
+ * cuatro lugares (follow-up: subirlo a `_shared/fee-rules.ts`).
+ */
+const DEFAULT_SERVICE_FEE_RATE = 0.03;
+
 /** Campos de `public.events` para autorizar y desglosar la venta. */
 interface DoorSaleEventRow {
   organizer_id: string | null;
   created_by: string | null;
   fee_payer: FeePayer;
-  platform_fee_percent: number | string;
   guest_fee_percent: number | string;
   guest_fee_min: number | string;
   is_sponsored: boolean;
@@ -154,9 +161,7 @@ Deno.serve(async (req) => {
   // Evento: dueño + config de fees (S2/S3.1). También valida que exista.
   const { data: eventRow, error: eventError } = await supabase
     .from('events')
-    .select(
-      'organizer_id, created_by, fee_payer, platform_fee_percent, guest_fee_percent, guest_fee_min, is_sponsored'
-    )
+    .select('organizer_id, created_by, fee_payer, guest_fee_percent, guest_fee_min, is_sponsored')
     .eq('id', body.event_id)
     .maybeSingle();
   if (eventError) {
@@ -213,13 +218,41 @@ Deno.serve(async (req) => {
     );
   }
 
+  // Tasas globales (S4): el fee de NexoPass sale de `platform_settings`
+  // (singleton id = 1), igual que en create-preference y en la vista previa
+  // de EventDetailPage, para que lo cobrado en puerta y lo cobrado online no
+  // puedan divergir. Nunca bloquea la venta: si la lectura falla se usa el
+  // default y se avisa en el log (la tabla no tiene secretos).
+  const { data: settingsData, error: settingsError } = await supabase
+    .from('platform_settings')
+    .select('*')
+    .eq('id', 1)
+    .maybeSingle();
+  let serviceFeePercent = DEFAULT_SERVICE_FEE_RATE * 100;
+  if (settingsError || !settingsData) {
+    console.warn(
+      'door-sale: platform_settings no disponible, se usa el fee por defecto:',
+      settingsError?.message ?? 'sin fila id = 1'
+    );
+  } else {
+    const configured = Number(
+      (settingsData as { service_fee_rate?: number | string }).service_fee_rate
+    );
+    if (Number.isFinite(configured) && configured >= 0.03 && configured <= 0.05) {
+      serviceFeePercent = configured * 100;
+    } else {
+      console.warn('door-sale: service_fee_rate invalido, se usa el fee por defecto');
+    }
+  }
+
   // Config de fees del evento (desglose congelado, S2/S3.1).
   const rawPayer = String(event.fee_payer);
   const feePayer: FeePayer =
     rawPayer === 'organizer' || rawPayer === 'split' ? rawPayer : 'buyer';
   const feeConfig: FeeConfig = {
     fee_payer: feePayer,
-    platform_fee_percent: Number(event.platform_fee_percent ?? 4),
+    // Fee de NexoPass global (S4): ya NO sale de events.platform_fee_percent.
+    platform_fee_percent: serviceFeePercent,
     guest_fee_percent: Number(event.guest_fee_percent ?? 3),
     guest_fee_min: Number(event.guest_fee_min ?? 300),
     is_sponsored: Boolean(event.is_sponsored),

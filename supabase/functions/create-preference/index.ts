@@ -39,14 +39,40 @@ interface CreatePreferenceResponse {
 }
 
 /** Campos de `public.events` que definen el desglose de fees (S2/S3.1).
- *  `organizer_id`: para el MP Split condicional (S3.3). */
+ *  `organizer_id`: para el MP Split condicional (S3.3).
+ *
+ *  `platform_fee_percent` del evento YA NO se usa para el fee de NexoPass:
+ *  lo reemplaza `platform_settings.service_fee_rate` (S4 de
+ *  odd/tasks/comisiones-acreditacion-visibilidad.md, decisión del humano). */
 interface EventFeeRow {
   organizer_id: string;
   fee_payer: FeePayer;
-  platform_fee_percent: number | string;
   guest_fee_percent: number | string;
   guest_fee_min: number | string;
   is_sponsored: boolean;
+}
+
+/** Tasas globales vigentes (`public.platform_settings`, singleton id = 1).
+ *  `numeric` de Postgres puede llegar como número o string según el cliente. */
+interface PlatformSettingsRow {
+  mp_fee_rate: number | string;
+  service_fee_rate: number | string;
+}
+
+/** Tasas globales ya normalizadas para el cálculo de la venta. */
+interface GlobalFeeRates {
+  /** Tasa de Mercado Pago en tanto por uno (0.0777 = 7,77%). */
+  mpFeeRate: number;
+  /** Fee de NexoPass en PORCENTAJE (3 = 3%), formato de `FeeConfig.platform_fee_percent`. */
+  serviceFeePercent: number;
+}
+
+/** Fallback si `platform_settings` no se puede leer: misma comisión de MP de
+ *  referencia (DEFAULT_MP_FEE_RATE) y el 3% de NexoPass del default del esquema. */
+const DEFAULT_SERVICE_FEE_RATE = 0.03;
+
+function isRate(value: number): boolean {
+  return Number.isFinite(value) && value >= 0;
 }
 
 // ===== Deno Edge Function =====
@@ -124,7 +150,7 @@ Deno.serve(async (req) => {
   // Mercado Pago. También valida que el evento exista antes de reservar cupo.
   const { data: feeEventData, error: feeEventError } = await supabase
     .from('events')
-    .select('organizer_id, fee_payer, platform_fee_percent, guest_fee_percent, guest_fee_min, is_sponsored')
+    .select('organizer_id, fee_payer, guest_fee_percent, guest_fee_min, is_sponsored')
     .eq('id', body.event_id)
     .single();
   if (feeEventError || !feeEventData) {
@@ -136,9 +162,50 @@ Deno.serve(async (req) => {
   const rawPayer = String(feeEvent.fee_payer);
   const feePayer: FeePayer =
     rawPayer === 'organizer' || rawPayer === 'split' ? rawPayer : 'buyer';
+
+  // Tasas globales (S4): la comisión de MP y el fee de NexoPass salen de
+  // `public.platform_settings` (singleton id = 1), que es lo mismo que lee la
+  // vista previa de EventDetailPage, para que el total mostrado y el cobrado no
+  // puedan divergir. Nunca bloquea la compra: si la lectura falla se usan los
+  // defaults y se avisa en el log (la tabla no tiene secretos).
+  const { data: settingsData, error: settingsError } = await supabase
+    .from('platform_settings')
+    .select('*')
+    .eq('id', 1)
+    .maybeSingle();
+  const settings = settingsData as PlatformSettingsRow | null;
+  const fallbackRates: GlobalFeeRates = {
+    mpFeeRate: DEFAULT_MP_FEE_RATE,
+    serviceFeePercent: DEFAULT_SERVICE_FEE_RATE * 100,
+  };
+  let globalRates: GlobalFeeRates = fallbackRates;
+  if (settingsError || !settings) {
+    console.warn(
+      'platform_settings no disponible, se usan las tasas por defecto (MP ' +
+        `${DEFAULT_MP_FEE_RATE}, NexoPass ${DEFAULT_SERVICE_FEE_RATE * 100}%): `,
+      settingsError?.message ?? 'sin fila id = 1'
+    );
+  } else {
+    const mpFeeRate = Number(settings.mp_fee_rate);
+    const serviceFeeRate = Number(settings.service_fee_rate);
+    // `service_fee_rate` viene en tanto por uno (0.03) y `computePaidSale`
+    // espera el porcentaje (3) en `FeeConfig.platform_fee_percent`.
+    globalRates = {
+      mpFeeRate: isRate(mpFeeRate) ? mpFeeRate : fallbackRates.mpFeeRate,
+      serviceFeePercent: isRate(serviceFeeRate)
+        ? serviceFeeRate * 100
+        : fallbackRates.serviceFeePercent,
+    };
+    if (!isRate(mpFeeRate) || !isRate(serviceFeeRate)) {
+      console.warn(
+        'platform_settings con tasas inválidas, se usa el valor por defecto en los campos inválidos (fila id = 1).'
+      );
+    }
+  }
+
   const feeConfig: FeeConfig = {
     fee_payer: feePayer,
-    platform_fee_percent: Number(feeEvent.platform_fee_percent ?? 4),
+    platform_fee_percent: globalRates.serviceFeePercent,
     guest_fee_percent: Number(feeEvent.guest_fee_percent ?? 3),
     guest_fee_min: Number(feeEvent.guest_fee_min ?? 300),
     is_sponsored: Boolean(feeEvent.is_sponsored),
@@ -218,7 +285,7 @@ Deno.serve(async (req) => {
   // el `amount` de la preferencia de Mercado Pago tiene que ser
   // sale.total_amount, NO el subtotal — con el subtotal se cobra de menos y el
   // organizador no recibe el neto intacto.
-  const sale = computePaidSale(subtotalAmount, feeConfig, DEFAULT_MP_FEE_RATE);
+  const sale = computePaidSale(subtotalAmount, feeConfig, globalRates.mpFeeRate);
 
   // 3. Reserve stock atomically for each tier using reserve_tier_quota
   for (const item of body.items) {
