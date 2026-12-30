@@ -289,7 +289,20 @@ Deno.serve(async (req) => {
   // en el pago 198258278384: order_id null → token_source fallback → 401,
   // porque ese pago es de la cuenta del organizador y el token propio de
   // NexoPass no lo lee.
-  const extraTokens: string[] = [];
+  // Candidatos: el token principal, el de plataforma (si no es ya el
+  // principal) y los de las cuentas conectadas. El de plataforma entra AUNQUE
+  // la orden haya resuelto el token del organizador: si esa cuenta se
+  // conectó después de la compra, el pago quedó en NexoPass y el del
+  // organizador no lo lee. Era el fallback que tenía el código anterior
+  // (observación R3-001 del refuter).
+  const tokensToTry: Array<{ token: string; source: MpPaymentTokenSource }> = [];
+  const pushCandidate = (token: string | undefined, source: MpPaymentTokenSource) => {
+    if (typeof token !== 'string' || !token.trim()) return;
+    if (tokensToTry.some((c) => c.token === token)) return;
+    tokensToTry.push({ token, source });
+  };
+  pushCandidate(mpAccessToken, mpTokenSource);
+  pushCandidate(Deno.env.get('MP_ACCESS_TOKEN'), 'fallback');
   if (supabase) {
     const { data: connectedRows, error: connectedError } = await supabase
       .from('organizer_mp_accounts')
@@ -303,16 +316,13 @@ Deno.serve(async (req) => {
     }
     for (const row of connectedRows ?? []) {
       const candidate = (row as { access_token?: unknown }).access_token;
-      if (typeof candidate === 'string' && candidate.trim() && candidate !== mpAccessToken) {
-        extraTokens.push(candidate);
-      }
+      pushCandidate(typeof candidate === 'string' ? candidate : undefined, 'organizer');
     }
   }
-  const tokensToTry = [mpAccessToken, ...extraTokens].filter((t): t is string => !!t);
 
   if (tokensToTry.length > 0) {
     try {
-      let mpResponse = await readPayment(tokensToTry[0]);
+      let mpResponse = await readPayment(tokensToTry[0].token);
       let usedIndex = 0;
       // Marketplace Split (R1 / R3-002): si el pago pertenece a la cuenta de
       // NexoPass y se intentó con el token del organizador (o al revés), MP
@@ -327,13 +337,13 @@ Deno.serve(async (req) => {
             first_status: mpResponse.status,
             attempt: i,
           });
-          const retried = await readPayment(tokensToTry[i]);
+          const retried = await readPayment(tokensToTry[i].token);
           usedIndex = i;
           mpResponse = retried;
           if (retried.ok) break;
         }
-        if (usedIndex > 0) mpTokenSource = 'organizer';
       }
+      mpTokenSource = tokensToTry[usedIndex].source;
       if (mpResponse.ok) {
         const paymentData = await mpResponse.json();
         paymentStatus = paymentData.status;
