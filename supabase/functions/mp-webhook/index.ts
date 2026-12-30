@@ -85,8 +85,28 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'Webhook secret not configured' }, 500);
     }
     if (!signatureHeader || !requestId) {
+      // Un IPN que llegara como application/json sin firma cae acá: MP no lo
+      // vuelve a firmar, así que el reintento no lo arregla. Se registra el
+      // content-type para poder distinguirlo de un webhook moderno mal
+      // configurado (follow-up de la review).
+      console.warn('mp-webhook: request sin firma rechazado', {
+        content_type: req.headers.get('content-type'),
+        request_id: requestId,
+      });
       return jsonResponse({ error: 'Missing webhook signature' }, 401);
     }
+  }
+
+  // Endurecimiento del IPN clásico (follow-up de la review): sin firma que
+  // verificar, el ancla de autenticidad es que el pago pertenezca a nuestra
+  // cuenta. Si falta MP_ACCOUNT_ID no se puede comprobar nada, así que se
+  // responde 503 (reintentable) en vez de 2xx, que descartaría la notificación.
+  const mpAccountId = Deno.env.get('MP_ACCOUNT_ID');
+  if (exemptFromSignature && !mpAccountId) {
+    console.error(
+      'mp-webhook: MP_ACCOUNT_ID no esta configurado; no se puede validar el IPN clasico'
+    );
+    return jsonResponse({ error: 'MP account id not configured' }, 503);
   }
 
   // Parse webhook payload: acepta JSON (webhooks modernos) y también
@@ -151,6 +171,7 @@ Deno.serve(async (req) => {
   const mpAccessToken = Deno.env.get('MP_ACCESS_TOKEN');
   let paymentStatus: string | null = null;
   let mpExternalReference: string | null = null;
+  let mpCollectorId: string | null = null;
 
   if (mpAccessToken) {
     try {
@@ -161,6 +182,7 @@ Deno.serve(async (req) => {
         const paymentData = await mpResponse.json();
         paymentStatus = paymentData.status;
         mpExternalReference = paymentData.external_reference ?? null;
+        mpCollectorId = paymentData.collector_id ?? paymentData.site_id ?? null;
       } else {
         console.error('MP payment fetch failed:', await mpResponse.text());
         return jsonResponse({ error: 'Failed to verify payment with MP' }, 200);
@@ -171,8 +193,31 @@ Deno.serve(async (req) => {
     }
   } else {
     // Sin access token no se puede consultar el pago: no se confirma nada.
+    // 503 en vez de 200 (R3-002): un 2xx suprime los reintentos de MP y un
+    // error de configuración perdería pagos aprobados en forma permanente.
     console.error('mp-webhook: MP_ACCESS_TOKEN no esta configurado');
-    return jsonResponse({ error: 'Failed to verify payment with MP' }, 200);
+    return jsonResponse({ error: 'MP access token not configured' }, 503);
+  }
+
+  // Endurecimiento del IPN clásico: al ir sin firma, el pago tiene que ser de
+  // nuestra cuenta. collector_id identifica al cobrador y site_id es el
+  // respaldo cuando MP no lo trae. Si es de otra cuenta se acusa recibo sin
+  // confirmar nada (200: reintentar no lo va a volver válido).
+  if (exemptFromSignature) {
+    if (mpCollectorId === null) {
+      console.warn('mp-webhook: el pago no trae collector_id ni site_id', {
+        request_id: requestId,
+        payment_id: paymentId,
+      });
+      return jsonResponse({ error: 'Payment has no collector id' }, 503);
+    }
+    if (mpCollectorId !== mpAccountId) {
+      console.warn('mp-webhook: pago de otra cuenta; se ignora', {
+        request_id: requestId,
+        payment_id: paymentId,
+      });
+      return jsonResponse({ error: 'Payment does not belong to this account' }, 200);
+    }
   }
 
   // Only process approved payments
@@ -189,9 +234,12 @@ Deno.serve(async (req) => {
   // --- Cruce pago <-> orden (antes se tomaba el external_reference del payload
   // a ciegas: un solo pago aprobado podia confirmar otra orden si conocian su
   // UUID). Ahora el pago devuelto por MP tiene que ser el de ESTA orden. ---
+  // R3-003: 200 y no 400. Son condiciones permanentes (reintentar no las vuelve
+  // válidas) y un 4xx hace que MP reintente contra la API de pagos en bucle; se
+  // acusa recibo sin confirmar la orden ni emitir entradas.
   if (mpExternalReference === null) {
     console.warn('mp-webhook: el pago no trae external_reference', { payment_id: paymentId });
-    return jsonResponse({ error: 'Payment has no external_reference' }, 400);
+    return jsonResponse({ error: 'Payment has no external_reference' }, 200);
   }
   if (mpExternalReference !== orderId) {
     console.warn('mp-webhook: external_reference no coincide', {
@@ -199,7 +247,7 @@ Deno.serve(async (req) => {
       order_id: orderId,
       mp_external_reference: mpExternalReference,
     });
-    return jsonResponse({ error: 'external_reference mismatch' }, 400);
+    return jsonResponse({ error: 'external_reference mismatch' }, 200);
   }
 
   // Call supabase rpc to confirm order payment (idempotent)
